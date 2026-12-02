@@ -59,6 +59,12 @@ try
             Check(api.Stop());
             AssertAbsent("COM21");
             break;
+        case "upgraded" when !admin:
+            if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The upgraded broker lost the existing connector.");
+            await TestBridgeAsync(api.GetBridgePortName("COM21")).ConfigureAwait(false);
+            Write("The connector from the previous release now supports the bridge.");
+            Check(api.Stop());
+            break;
         default:
             throw new InvalidOperationException("The requested phase needs a different Windows user token.");
     }

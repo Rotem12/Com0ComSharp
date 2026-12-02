@@ -1,8 +1,12 @@
 name: signed USB serial smoke test
 on:
   workflow_dispatch:
+    inputs:
+      upgrade_from:
+        description: Previous release tag for an optional broker upgrade test
+        type: string
   push:
-    branches: [main, codex/signed-usb-backend]
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -16,8 +20,10 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Open COM21 with and without baud emulation as a standard user
+      - name: Test the serial bridge from two non-admin processes
         shell: pwsh
+        env:
+          COM0COM_TEST_UPGRADE_FROM: ${{ inputs.upgrade_from }}
         run: |
           $testRoot = Join-Path $env:ProgramData "Com0ComSharpSmoke-$([Guid]::NewGuid().ToString('N'))"
           $modern = Join-Path $testRoot 'modern'
@@ -67,6 +73,38 @@ jobs:
             }
             & $installer uninstall
             if ($LASTEXITCODE) { throw 'Driver removal before the first-use test failed.' }
+            if ($env:COM0COM_TEST_UPGRADE_FROM) {
+              $previousTag = $env:COM0COM_TEST_UPGRADE_FROM
+              if ($previousTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Specify a release tag such as v0.9.0.' }
+              git fetch origin tag $previousTag --no-tags
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              $previous = Join-Path $env:RUNNER_TEMP 'previous-com0comsharp'
+              git worktree add --detach $previous $previousTag
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              $old = Join-Path $testRoot 'previous'
+              dotnet publish "$previous/src/Com0ComSharp.Tool" -c Release -f net8.0-windows -r win-x64 --self-contained true -p:PublishSingleFile=true -o $old
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              dotnet publish "$previous/src/Com0ComSharp.Broker" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o $old
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              Copy-Item "$previous/third_party/usbip-win2" (Join-Path $old 'UsbDriver') -Recurse
+              Copy-Item .artifacts/tool/Com0ComSharp.Tool.exe $modern
+              $oldTool = Join-Path $old 'Com0ComSharp.Tool.exe'
+              $newTool = Join-Path $modern 'Com0ComSharp.Tool.exe'
+              & $oldTool install-driver --require-admin
+              if ($LASTEXITCODE) { throw 'Previous driver installation failed.' }
+              & $oldTool create --a COM21 --require-admin
+              if ($LASTEXITCODE) { throw 'Previous connector creation failed.' }
+              $previousController = (Get-PnpDevice -PresentOnly -Class USB | Where-Object InstanceId -like 'ROOT\COM0COMSHARPUSB\*').InstanceId
+              & $newTool install-driver --require-admin
+              if ($LASTEXITCODE) { throw 'Broker upgrade failed.' }
+              $currentController = (Get-PnpDevice -PresentOnly -Class USB | Where-Object InstanceId -like 'ROOT\COM0COMSHARPUSB\*').InstanceId
+              if (!$previousController -or $currentController -ne $previousController) { throw 'The broker upgrade replaced the controller.' }
+              $compatibility = & $oldTool diagnose | ConvertFrom-Json
+              if ($LASTEXITCODE -or !$compatibility.Readiness.Success) { throw 'The previous client could not use the upgraded broker.' }
+              Invoke-StandardUserTest $framework upgraded
+              & $installer uninstall
+              if ($LASTEXITCODE) { throw 'Driver removal after upgrade failed.' }
+            }
             Copy-Item .artifacts/tool/Com0ComSharp.Tool.exe, .artifacts/broker/Com0ComSharp.Broker.exe $framework
             & (Join-Path $framework 'Com0ComSharp.UsbSmoke.exe') auto-install
             if ($LASTEXITCODE) { throw 'First-use setup from x86 .NET Framework failed.' }

@@ -13,6 +13,8 @@ if (result.RebootRequired)
     return;
 }
 int id = api.CreateDevice("COM21", false);
+var bridgePort = new SerialPort(api.GetBridgePortName("COM21"), 9600);
+bridgePort.Open();
 ```
 
 On a standard account, Windows asks for administrator credentials during setup. Organizations can run setup once as part of managed deployment. The broker starts automatically and restores saved devices after a restart.

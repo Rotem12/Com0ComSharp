@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Ports;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Com0ComSharp;
@@ -55,6 +56,10 @@ internal static class Program
     {
         var api = new Com0ComApi();
         int deviceId = api.CreateDevice(21, emulateBaudRate: false);
+        using (var bridgePort = new SerialPort(api.GetBridgePortName("COM21"), 9600))
+        {
+            bridgePort.Open();
+        }
         api.DestroyDevice(deviceId);
         api.Stop();
     }

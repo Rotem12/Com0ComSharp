@@ -156,9 +156,13 @@ internal sealed class UsbPortManager : IAsyncDisposable
             UsbPortStore.Save(devices);
             return bridge.Name;
         }
-        catch
+        catch (Exception creationError)
         {
-            await RemoveBridgeAsync(device, bridge).ConfigureAwait(false);
+            try { await RemoveBridgeAsync(device, bridge).ConfigureAwait(false); }
+            catch (Exception cleanupError)
+            {
+                throw new IOException($"{creationError.Message} Bridge cleanup is pending: {cleanupError.Message}", creationError);
+            }
             throw;
         }
     }
