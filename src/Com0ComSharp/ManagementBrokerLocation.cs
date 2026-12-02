@@ -7,16 +7,19 @@ internal static class ManagementBrokerLocation
     // Use the protected 64-bit registry view. FOLDERID_ProgramFilesX64 is
     // unsupported in x86 processes, and environment variables are caller-controlled.
     internal static string InstallRoot => Path.Combine(ProgramFiles(Environment.Is64BitOperatingSystem), "Com0ComSharp");
+    internal static string Root(bool usb) => usb ? InstallRoot + "Usb" : InstallRoot;
+    internal static string DriverDirectory(bool usb) => Path.Combine(Root(usb), "Driver");
+    internal static string ServiceName(bool usb) => usb ? "Com0ComSharpUsbBroker" : WindowsServiceStatus.BrokerServiceName;
 
-    internal static bool HasProtectedRegistration()
+    internal static bool HasProtectedRegistration(bool usb)
     {
-        try { return ReadProtectedRegistration(); }
+        try { return ReadProtectedRegistration(usb); }
         catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException) { return false; }
     }
 
-    private static bool ReadProtectedRegistration()
+    private static bool ReadProtectedRegistration(bool usb)
     {
-        using var service = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\Com0ComSharpBroker");
+        using var service = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + ServiceName(usb));
         if (service?.GetValue("ImagePath") is not string commandLine) return false;
         commandLine = Environment.ExpandEnvironmentVariables(commandLine.Trim());
         var end = commandLine.IndexOf("Com0ComSharp.Broker.exe", StringComparison.OrdinalIgnoreCase);
@@ -26,7 +29,7 @@ internal static class ManagementBrokerLocation
         if (!string.Equals(Path.GetFileName(executable), "Com0ComSharp.Broker.exe", StringComparison.OrdinalIgnoreCase)) return false;
         var directory = Path.GetDirectoryName(Path.GetFullPath(executable));
         var roots = new[] { ProgramFiles(false), ProgramFiles(Environment.Is64BitOperatingSystem) };
-        return roots.Any(root => string.Equals(directory, Path.Combine(root, "Com0ComSharp"), StringComparison.OrdinalIgnoreCase));
+        return roots.Any(root => string.Equals(directory, Path.Combine(root, usb ? "Com0ComSharpUsb" : "Com0ComSharp"), StringComparison.OrdinalIgnoreCase));
     }
 
     private static string ProgramFiles(bool x64)

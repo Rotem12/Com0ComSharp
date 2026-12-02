@@ -6,7 +6,6 @@ namespace Com0ComSharp;
 
 internal static class ManagementBrokerInstaller
 {
-    private const string ServiceName = "Com0ComSharpBroker";
     private const uint ScManagerAllAccess = 0xF003F;
     private const uint ServiceAllAccess = 0xF01FF;
     private const uint ServiceWin32OwnProcess = 0x10;
@@ -15,7 +14,22 @@ internal static class ManagementBrokerInstaller
 
     internal static bool IsAdministrator() => WindowsDiagnostics.IsAdministrator();
 
-    internal static void Install(DriverPackage package, string brokerSource, string expectedBrokerHash, IReadOnlyDictionary<string, string>? expectedPackageHashes = null)
+    internal static CommandResult ExecuteUsbSetup(DriverPackage package, Com0ComOperation operation, string? brokerPath,
+        string? brokerHash, IReadOnlyDictionary<string, string> packageHashes)
+    {
+        if (!package.IsUsb || !IsAdministrator() || !Environment.Is64BitProcess)
+            throw new InvalidOperationException("Virtual serial setup requires the 64-bit administrator helper.");
+        package.VerifyUsbFiles();
+        return operation switch
+        {
+            Com0ComOperation.InstallDriver when brokerPath is not null && brokerHash is not null => Install(package, brokerPath, brokerHash, packageHashes),
+            Com0ComOperation.InstallDriver => throw new FileNotFoundException("Deploy the matching Com0ComSharp.Broker.exe for first-time setup.", brokerPath),
+            Com0ComOperation.UninstallDriver => UninstallUsb(package),
+            _ => throw new InvalidDataException("The signed driver helper accepts only installation and removal.")
+        };
+    }
+
+    internal static CommandResult Install(DriverPackage package, string brokerSource, string expectedBrokerHash, IReadOnlyDictionary<string, string>? expectedPackageHashes = null)
     {
         WindowsDiagnostics.EnsureWindows();
         if (!IsAdministrator()) throw new UnauthorizedAccessException("Administrator approval is required to install the management service.");
@@ -23,12 +37,14 @@ internal static class ManagementBrokerInstaller
         expectedPackageHashes ??= package.Fingerprint();
         if (!SameFingerprint(expectedPackageHashes, package.Fingerprint()))
             throw new InvalidDataException("The native package changed during setup.");
-        StopAndDeleteService();
+        var usb = package.IsUsb;
+        var serviceName = ManagementBrokerLocation.ServiceName(usb);
+        var root = ManagementBrokerLocation.Root(usb);
+        var driverDirectory = ManagementBrokerLocation.DriverDirectory(usb);
+        StopAndDeleteService(serviceName);
 
-        var root = GetInstallRoot();
-        var driverDirectory = Path.Combine(root, "Driver");
         Directory.CreateDirectory(driverDirectory);
-        foreach (var name in DriverPackage.RequiredFiles)
+        foreach (var name in package.Files)
             CopyForInstall(Path.Combine(package.DirectoryPath, name), Path.Combine(driverDirectory, name));
         var serviceExecutable = Path.Combine(root, "Com0ComSharp.Broker.exe");
         CopyForInstall(brokerSource, serviceExecutable);
@@ -38,12 +54,21 @@ internal static class ManagementBrokerInstaller
         if (!SameFingerprint(expectedPackageHashes, protectedPackage.Fingerprint()))
             throw new InvalidDataException("The protected driver package differs from the package used during setup.");
 
-        var commandLine = "\"" + serviceExecutable + "\" --service \"" + driverDirectory + "\"";
+        var result = new CommandResult(Com0ComOperation.InstallDriver, 0, "The management service was installed.", FailureKind.None);
+        if (usb)
+        {
+            Com0ComClient.ValidatePackagePolicy(protectedPackage, new[] { Com0ComCommand.InstallDriver() }, false);
+            result = UsbWindowsDevices.Install(protectedPackage, inf => File.WriteAllText(Path.Combine(root, "PublishedInf.txt"), inf));
+            if (!result.Success) return result;
+        }
+
+        var serviceMode = usb ? "--usb-service" : "--service";
+        var commandLine = $"\"{serviceExecutable}\" {serviceMode} \"{driverDirectory}\"";
         var manager = OpenSCManager(null, null, ScManagerAllAccess);
         if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not open Windows Service Control Manager.");
         try
         {
-            var service = CreateService(manager, ServiceName, "Com0ComSharp Pair Management Broker", ServiceAllAccess,
+            var service = CreateService(manager, serviceName, usb ? "Com0ComSharp Virtual Serial Broker" : "Com0ComSharp Pair Management Broker", ServiceAllAccess,
                 ServiceWin32OwnProcess, ServiceAutoStart, ServiceErrorNormal, commandLine, null, IntPtr.Zero,
                 null, "LocalSystem", null);
             if (service == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not register the Com0ComSharp management service.");
@@ -55,6 +80,7 @@ internal static class ManagementBrokerInstaller
             finally { CloseServiceHandle(service); }
         }
         finally { CloseServiceHandle(manager); }
+        return result;
     }
 
     internal static void VerifyBrokerForInstall(string path, string expectedHash)
@@ -64,16 +90,16 @@ internal static class ManagementBrokerInstaller
         VerifyFileHash(path, expectedHash);
     }
 
-    internal static void StopForDriverRemoval()
+    internal static void StopForDriverRemoval(bool usb = false)
     {
-        using var service = OpenInstalledService();
+        using var service = OpenInstalledService(ManagementBrokerLocation.ServiceName(usb));
         if (service is null) return;
         StopService(service.Handle);
     }
 
-    internal static void RestoreAfterFailedDriverRemoval()
+    internal static void RestoreAfterFailedDriverRemoval(bool usb = false)
     {
-        using var service = OpenInstalledService();
+        using var service = OpenInstalledService(ManagementBrokerLocation.ServiceName(usb));
         if (service is null) return;
         if (!StartService(service.Handle, 0, IntPtr.Zero) && Marshal.GetLastWin32Error() != 1056)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not restart the management service after driver removal failed.");
@@ -84,9 +110,45 @@ internal static class ManagementBrokerInstaller
     {
         WindowsDiagnostics.EnsureWindows();
         if (!IsAdministrator()) throw new UnauthorizedAccessException("Administrator approval is required to remove the management service.");
-        StopAndDeleteService();
-        var root = GetInstallRoot();
+        StopAndDeleteService(ManagementBrokerLocation.ServiceName(false));
+        var root = ManagementBrokerLocation.InstallRoot;
         if (Directory.Exists(root)) Directory.Delete(root, true);
+    }
+
+    internal static CommandResult UninstallUsb(DriverPackage package)
+    {
+        if (!IsAdministrator()) throw new UnauthorizedAccessException("Administrator approval is required to remove the virtual serial driver.");
+        const Com0ComOperation operation = Com0ComOperation.UninstallDriver;
+        var root = ManagementBrokerLocation.Root(true);
+        var serviceName = ManagementBrokerLocation.ServiceName(true);
+        StopForDriverRemoval(usb: true);
+        var serviceDeleted = false;
+        try
+        {
+            var records = UsbPortStore.Load();
+            foreach (var record in records.ToArray())
+            {
+                record.Active = false;
+                UsbPortStore.Save(records);
+                if (UsbPortStore.RemoveDeviceRecords(record)) return RestartRequired();
+                records.Remove(record);
+                UsbPortStore.Save(records);
+            }
+            if (UsbWindowsDevices.RemoveController()) return RestartRequired();
+            var receipt = Path.Combine(root, "PublishedInf.txt");
+            var removedDriver = !File.Exists(receipt) || UsbWindowsDevices.RemoveStagedInf(package, File.ReadAllText(receipt).Trim());
+            StopAndDeleteService(serviceName);
+            serviceDeleted = true;
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            return new(operation, 0, removedDriver ? "The virtual serial driver and management service were removed."
+                : "The virtual serial controller and management service were removed. A shared driver remains in use.", FailureKind.None);
+        }
+        finally
+        {
+            if (!serviceDeleted) RestoreAfterFailedDriverRemoval(usb: true);
+        }
+
+        static CommandResult RestartRequired() => new(operation, 3010, "Restart Windows and run UninstallDriver again to finish removal.", FailureKind.None, true);
     }
 
     internal static string HashFile(string path)
@@ -117,16 +179,13 @@ internal static class ManagementBrokerInstaller
     private static bool SameFingerprint(IReadOnlyDictionary<string, string> left, IReadOnlyDictionary<string, string> right)
         => left.Count == right.Count && left.All(x => right.TryGetValue(x.Key, out var hash) && string.Equals(hash, x.Value, StringComparison.OrdinalIgnoreCase));
 
-    private static string GetInstallRoot()
-        => ManagementBrokerLocation.InstallRoot;
-
-    private static void StopAndDeleteService()
+    private static void StopAndDeleteService(string serviceName)
     {
         var manager = OpenSCManager(null, null, ScManagerAllAccess);
         if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
-            var service = OpenService(manager, ServiceName, ServiceAllAccess);
+            var service = OpenService(manager, serviceName, ServiceAllAccess);
             if (service == IntPtr.Zero)
             {
                 if (Marshal.GetLastWin32Error() == 1060) return;
@@ -142,7 +201,7 @@ internal static class ManagementBrokerInstaller
             var deadline = DateTime.UtcNow.AddSeconds(30);
             while (DateTime.UtcNow < deadline)
             {
-                var remaining = OpenService(manager, ServiceName, ServiceAllAccess);
+                var remaining = OpenService(manager, serviceName, ServiceAllAccess);
                 if (remaining == IntPtr.Zero && Marshal.GetLastWin32Error() == 1060) return;
                 if (remaining != IntPtr.Zero) CloseServiceHandle(remaining);
                 Thread.Sleep(250);
@@ -170,6 +229,8 @@ internal static class ManagementBrokerInstaller
         {
             if (!QueryServiceStatus(service, out var status)) throw new Win32Exception(Marshal.GetLastWin32Error());
             if (status.CurrentState == desired) return;
+            if (desired == 4 && status.CurrentState == 1)
+                throw new Win32Exception((int)status.Win32ExitCode, "The Com0ComSharp management service stopped during startup.");
             Thread.Sleep(200);
         }
         throw new TimeoutException("The management service did not reach the requested state.");
@@ -181,13 +242,13 @@ internal static class ManagementBrokerInstaller
         public void Dispose() { if (Handle != IntPtr.Zero) CloseServiceHandle(Handle); }
     }
 
-    private static ServiceHandle? OpenInstalledService()
+    private static ServiceHandle? OpenInstalledService(string serviceName)
     {
         var manager = OpenSCManager(null, null, ScManagerAllAccess);
         if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
-            var service = OpenService(manager, ServiceName, ServiceAllAccess);
+            var service = OpenService(manager, serviceName, ServiceAllAccess);
             if (service == IntPtr.Zero)
             {
                 if (Marshal.GetLastWin32Error() == 1060) return null;

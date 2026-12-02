@@ -2,7 +2,7 @@ name: signed USB serial smoke test
 on:
   workflow_dispatch:
   push:
-    branches: [codex/signed-usb-backend]
+    branches: [main, codex/signed-usb-backend]
 permissions:
   contents: read
 jobs:
@@ -16,8 +16,56 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Install the signed controller and open temporary COM ports
-        run: dotnet run --project samples/Com0ComSharp.UsbSmoke -c Release -- third_party/usbip-win2
+      - name: Open COM21 with and without baud emulation as a standard user
+        shell: pwsh
+        run: |
+          $testRoot = Join-Path $env:ProgramData "Com0ComSharpSmoke-$([Guid]::NewGuid().ToString('N'))"
+          $modern = Join-Path $testRoot 'modern'
+          $framework = Join-Path $testRoot 'framework'
+          $logs = Join-Path $testRoot 'logs'
+          dotnet publish samples/Com0ComSharp.UsbSmoke -c Release -f net8.0-windows -r win-x64 --self-contained true -o $modern
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish samples/Com0ComSharp.UsbSmoke -c Release -f net48 -o $framework
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish src/Com0ComSharp.Broker -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .artifacts/broker
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item .artifacts/broker/Com0ComSharp.Broker.exe $modern
+          foreach ($runtime in @($modern, $framework)) {
+            Copy-Item third_party/usbip-win2 (Join-Path $runtime 'UsbDriver') -Recurse
+          }
+          New-Item -ItemType Directory -Path $logs | Out-Null
+          $accountName = 'C0CTest' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+          $password = ConvertTo-SecureString ('T!9a' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          $account = New-LocalUser -Name $accountName -Password $password
+          $credential = [pscredential]::new("$env:COMPUTERNAME\$accountName", $password)
+          $installer = Join-Path $modern 'Com0ComSharp.UsbSmoke.exe'
+          function Invoke-StandardUserTest($runtime, $phase) {
+            $logFile = Join-Path $logs "$(Split-Path $runtime -Leaf)-$phase.txt"
+            $app = Join-Path $runtime 'Com0ComSharp.UsbSmoke.exe'
+            $result = Start-Process -FilePath $app -ArgumentList $phase, $logFile -Credential $credential -WorkingDirectory $runtime -LoadUserProfile -WindowStyle Hidden -Wait -PassThru
+            if (Test-Path $logFile) { Get-Content $logFile }
+            if ($result.ExitCode -ne 0 -or !(Test-Path $logFile)) { throw "$phase failed with exit $($result.ExitCode)." }
+          }
+          try {
+            icacls $testRoot /grant ('*' + $account.SID.Value + ':(OI)(CI)RX') | Out-Null
+            if ($LASTEXITCODE) { throw 'Could not grant the temporary user read access.' }
+            icacls $logs /grant ('*' + $account.SID.Value + ':(OI)(CI)M') | Out-Null
+            if ($LASTEXITCODE) { throw 'Could not grant the temporary user log access.' }
+            Start-Service seclogon
+            & $installer install
+            if ($LASTEXITCODE) { throw 'Driver setup failed.' }
+            if ((Get-CimInstance Win32_Service -Filter "Name='Com0ComSharpUsbBroker'").StartMode -ne 'Auto') { throw 'The broker is not set to start automatically.' }
+            foreach ($runtime in @($modern, $framework)) {
+              Invoke-StandardUserTest $runtime test
+              Restart-Service Com0ComSharpUsbBroker
+              Invoke-StandardUserTest $runtime restored
+            }
+          } finally {
+            try {
+              & $installer uninstall
+              if ($LASTEXITCODE) { throw 'Driver removal failed.' }
+            } finally { Remove-LocalUser -Name $accountName }
+          }
       - name: Capture Windows driver outcome
         if: failure()
         shell: pwsh

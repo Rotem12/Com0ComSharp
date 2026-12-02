@@ -28,8 +28,9 @@ internal sealed record WindowsServiceStatus(bool Installed, uint State = 0, uint
             {
                 if (!QueryServiceStatusEx(service, 0, out var status, Marshal.SizeOf<ServiceStatusProcess>(), out _))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read the " + name + " service status.");
-                if (name == BrokerServiceName && !ManagementBrokerLocation.HasProtectedRegistration())
-                    throw new Win32Exception(5, "The broker service executable must be registered under Program Files\\Com0ComSharp.");
+                var usb = name == ManagementBrokerLocation.ServiceName(true);
+                if ((name == BrokerServiceName || usb) && !ManagementBrokerLocation.HasProtectedRegistration(usb))
+                    throw new Win32Exception(5, "The broker service executable must be registered in its protected Program Files directory.");
                 return new(true, status.CurrentState, status.ProcessId, status.ServiceType);
             }
             finally { CloseServiceHandle(service); }

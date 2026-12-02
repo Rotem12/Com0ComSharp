@@ -12,11 +12,14 @@ public sealed class Com0ComApi
     /// <summary>The detailed API for advanced settings, batches and diagnostic results.</summary>
     public Com0ComClient Client { get; }
 
-    /// <summary>Opens native files and automatically locates a companion helper beside the application, when present.</summary>
-    public Com0ComApi(string driverDirectory, ClientOptions? options = null)
-        : this(new Com0ComClient(DriverPackage.Open(driverDirectory), DiscoverCompanions(options))) { }
+    /// <summary>Uses the signed driver bundled with the application or installed by Com0ComSharp.</summary>
+    public Com0ComApi() : this(new Com0ComClient(FindPackage(null, null), DiscoverCompanions(null))) { }
 
-    public Com0ComApi(Com0ComClient client) : this(client, WindowsDiagnostics.GetPairs) { }
+    /// <summary>Opens a driver package and locates companions beside the application.</summary>
+    public Com0ComApi(string driverDirectory, ClientOptions? options = null)
+        : this(new Com0ComClient(FindPackage(driverDirectory ?? throw new ArgumentNullException(nameof(driverDirectory)), options), DiscoverCompanions(options))) { }
+
+    public Com0ComApi(Com0ComClient client) : this(client, () => client.GetPairs()) { }
 
     internal Com0ComApi(Com0ComClient client, Func<IReadOnlyList<VirtualPortPair>> getPairs,
         IManagementBroker? broker = null, Func<CancellationToken, Task<CommandResult>>? installComponents = null)
@@ -51,6 +54,7 @@ public sealed class Com0ComApi
 
     private async Task<CommandResult> InstallComponentsAsync(CancellationToken cancellationToken)
     {
+        if (Client.Package.IsUsb) return await RunUsbSetupAsync(Com0ComCommand.InstallDriver(), cancellationToken).ConfigureAwait(false);
         var brokerPath = Client.Options.ManagementBrokerPath;
         if (string.IsNullOrWhiteSpace(brokerPath) || !File.Exists(brokerPath))
             throw new FileNotFoundException("Deploy the matching Com0ComSharp.Broker.exe beside the application for first-time setup.", brokerPath);
@@ -79,7 +83,7 @@ public sealed class Com0ComApi
         return result.CreatedPairIndex ?? throw new InvalidDataException("Named pair setup did not return its allocated ID. Inspect devices before retrying.");
     }
 
-    /// <summary>Creates one standard COM port with a hidden paired endpoint. Baud-rate emulation is optional; set the actual rate when opening SerialPort.</summary>
+    /// <summary>Creates one standard COM port. Baud-rate emulation is optional and uses the rate set by SerialPort.</summary>
     public int CreateDevice(string portName, bool emulateBaudRate = false)
         => CreateDeviceAsync(portName, emulateBaudRate).GetAwaiter().GetResult();
     public async Task<int> CreateDeviceAsync(string portName, bool emulateBaudRate = false, CancellationToken cancellationToken = default)
@@ -149,6 +153,17 @@ public sealed class Com0ComApi
     public CommandResult UninstallDriver() => UninstallDriverAsync().GetAwaiter().GetResult();
     public async Task<CommandResult> UninstallDriverAsync(CancellationToken cancellationToken = default)
     {
+        if (Client.Package.IsUsb)
+        {
+            await SetupGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (!WindowsServiceStatus.Query(ManagementBrokerLocation.ServiceName(true)).Installed && !Directory.Exists(ManagementBrokerLocation.Root(true)))
+                    return new(Com0ComOperation.UninstallDriver, 0, "The virtual serial driver and broker are already absent.", FailureKind.None);
+                return Check(await RunUsbSetupAsync(new() { Operation = Com0ComOperation.UninstallDriver }, cancellationToken).ConfigureAwait(false));
+            }
+            finally { SetupGate.Release(); }
+        }
         var elevatedHelperWillRemoveService = Client.Options.Elevation == ElevationMode.Prompt && Client.Options.ElevationHelperPath is not null;
         if (!elevatedHelperWillRemoveService && !WindowsDiagnostics.IsAdministrator() && Client.Options.Elevation == ElevationMode.Prompt)
             throw new Com0ComException(new(Com0ComOperation.UninstallDriver, 740,
@@ -199,9 +214,9 @@ public sealed class Com0ComApi
     public async Task<BatchResult> SetBaudRateEmulationAsync(int deviceIndex, bool enabled, CancellationToken cancellationToken = default)
     {
         var pair = GetDeviceInfo(deviceIndex);
-        if (pair.A is null || pair.B is null) throw new InvalidOperationException("Both pair endpoints are required.");
+        if (pair.A is null || pair.B is null && !Client.Package.IsUsb) throw new InvalidOperationException("Both pair endpoints are required.");
         var settings = new PortSettings(emulateBaudRate: enabled);
-        var commands = new[] { Com0ComCommand.ChangePort(pair.A.Id, settings), Com0ComCommand.ChangePort(pair.B.Id, settings) };
+        var commands = new[] { pair.A, pair.B }.OfType<VirtualPort>().Select(port => Com0ComCommand.ChangePort(port.Id, settings)).ToArray();
         await EnsureDriverInstalledAsync(cancellationToken).ConfigureAwait(false);
         var results = new List<CommandResult>();
         foreach (var command in commands)
@@ -219,9 +234,16 @@ public sealed class Com0ComApi
 
     private async Task<CommandResult> CreateWithDriverIfNeededAsync(Com0ComCommand create, CancellationToken cancellationToken)
     {
-        _ = create.ToArguments();
+        var result = Check(await ExecuteManagedAsync(create, cancellationToken).ConfigureAwait(false));
+        if (result.RebootRequired) throw new Com0ComException(result with { Failure = FailureKind.RebootRequired });
+        return result;
+    }
+
+    internal async Task<CommandResult> ExecuteManagedAsync(Com0ComCommand command, CancellationToken cancellationToken)
+    {
+        _ = command.ToArguments();
         await EnsureDriverInstalledAsync(cancellationToken).ConfigureAwait(false);
-        return Check(await broker.ExecuteAsync(create, cancellationToken).ConfigureAwait(false));
+        return await broker.ExecuteAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task EnsureDriverInstalledAsync(CancellationToken cancellationToken)
@@ -229,6 +251,36 @@ public sealed class Com0ComApi
         var result = await InstallDriverAsync(cancellationToken).ConfigureAwait(false);
         if (result.RebootRequired)
             throw new Com0ComException(result with { Failure = FailureKind.RebootRequired, Output = "Restart Windows, then retry this operation. " + result.Output });
+    }
+
+    private async Task<CommandResult> RunUsbSetupAsync(Com0ComCommand command, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var options = Client.Options;
+        var administrator = WindowsDiagnostics.IsAdministrator();
+        if (administrator && Environment.Is64BitProcess)
+        {
+            var path = options.ManagementBrokerPath;
+            var hash = command.Operation == Com0ComOperation.InstallDriver && path is not null && File.Exists(path)
+                ? ManagementBrokerInstaller.HashFile(path) : null;
+            return ManagementBrokerInstaller.ExecuteUsbSetup(Client.Package, command.Operation, path, hash, Client.Package.Fingerprint());
+        }
+        if (options.ElevationHelperPath is not null && (options.Elevation == ElevationMode.Prompt || administrator))
+        {
+            var result = await ElevationBroker.RunAsync(Client.Package, new[] { command }, options, cancellationToken).ConfigureAwait(false);
+            return result.Results[0];
+        }
+        return new(command.Operation, 740, "Deploy the 64-bit Com0ComSharp.Tool.exe to request administrator approval for driver setup.", FailureKind.ElevationRequired);
+    }
+
+    private static DriverPackage FindPackage(string? directory, ClientOptions? options)
+    {
+        if (directory is not null && File.Exists(Path.Combine(directory, UsbWindowsDevices.Inf))) return DriverPackage.OpenUsb(directory);
+        var helperDirectory = options?.ManagementBrokerPath is string broker ? Path.GetDirectoryName(Path.GetFullPath(broker))! : AppContext.BaseDirectory;
+        foreach (var candidate in new[] { Path.Combine(helperDirectory, "UsbDriver"), Path.Combine(AppContext.BaseDirectory, "UsbDriver"),
+            ManagementBrokerLocation.DriverDirectory(true) })
+            if (File.Exists(Path.Combine(candidate, UsbWindowsDevices.Inf))) return DriverPackage.OpenUsb(candidate);
+        return directory is not null ? DriverPackage.Open(directory) : DriverPackage.OpenUsb(Path.Combine(helperDirectory, "UsbDriver"));
     }
 
     private static ClientOptions DiscoverCompanions(ClientOptions? options)

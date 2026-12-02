@@ -17,17 +17,18 @@ internal interface IManagementBroker
 internal sealed class ManagementBrokerClient : IManagementBroker
 {
     internal const string PipeName = "Com0ComSharp.Management.v1";
+    internal const string UsbPipeName = "Com0ComSharp.UsbManagement.v1";
     private readonly DriverPackage package;
     private readonly ClientOptions options;
     private readonly string pipeName;
     private readonly Func<WindowsServiceStatus> queryService;
 
-    internal ManagementBrokerClient(DriverPackage package, ClientOptions options, string pipeName = PipeName, Func<WindowsServiceStatus>? queryService = null)
+    internal ManagementBrokerClient(DriverPackage package, ClientOptions options, string? pipeName = null, Func<WindowsServiceStatus>? queryService = null)
     {
         this.package = package;
         this.options = options;
-        this.pipeName = pipeName;
-        this.queryService = queryService ?? (() => WindowsServiceStatus.Query());
+        this.pipeName = pipeName ?? (package.IsUsb ? UsbPipeName : PipeName);
+        this.queryService = queryService ?? (() => WindowsServiceStatus.Query(ManagementBrokerLocation.ServiceName(package.IsUsb)));
     }
 
     public Task<CommandResult> ProbeAsync(CancellationToken cancellationToken)

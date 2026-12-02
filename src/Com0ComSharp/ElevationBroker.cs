@@ -100,34 +100,44 @@ public static class ElevationBroker
             var actual = package.Fingerprint();
             if (request.Hashes.Count != actual.Count || actual.Any(x => !request.Hashes.TryGetValue(x.Key, out var expected) || !expected.Equals(x.Value, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("The native package changed before elevation completed.");
-            if (request.Commands.Any(c => c.Operation == Com0ComOperation.InstallDriver))
+            if (package.IsUsb)
             {
-                if (request.ManagementBrokerPath is null || request.ManagementBrokerHash is null)
-                    throw new InvalidDataException("InstallDriver requires the matching Com0ComSharp.Broker.exe beside the application.");
-                ManagementBrokerInstaller.VerifyBrokerForInstall(request.ManagementBrokerPath, request.ManagementBrokerHash);
+                if (count != 1) throw new InvalidDataException("Use one signed driver setup operation per request.");
+                operationCancellation.Token.ThrowIfCancellationRequested();
+                result = new([ManagementBrokerInstaller.ExecuteUsbSetup(package, activeOperation,
+                    request.ManagementBrokerPath, request.ManagementBrokerHash, request.Hashes)], 1);
             }
-            if (request.Commands.Any(c => c.Operation == Com0ComOperation.UninstallDriver))
+            else
             {
-                ManagementBrokerInstaller.StopForDriverRemoval();
-                brokerStopped = true;
-            }
-            var client = new Com0ComClient(package, new() { Elevation = ElevationMode.RequireAdministrator, AllowLegacyDriver = request.AllowLegacy, Timeout = TimeSpan.FromMilliseconds(request.TimeoutMilliseconds) });
-            result = await client.ExecuteBatchAsync(request.Commands, operationCancellation.Token).ConfigureAwait(false);
-            if (result.Results.Any(r => r.Operation == Com0ComOperation.InstallDriver && r.Success))
-            {
-                activeOperation = Com0ComOperation.InstallDriver;
-                ManagementBrokerInstaller.Install(package, request.ManagementBrokerPath!, request.ManagementBrokerHash!, request.Hashes);
-            }
-            if (result.Results.Any(r => r.Operation == Com0ComOperation.UninstallDriver && r.Success))
-            {
-                activeOperation = Com0ComOperation.UninstallDriver;
-                ManagementBrokerInstaller.Uninstall();
-                brokerStopped = false;
-            }
-            else if (brokerStopped)
-            {
-                ManagementBrokerInstaller.RestoreAfterFailedDriverRemoval();
-                brokerStopped = false;
+                if (request.Commands.Any(c => c.Operation == Com0ComOperation.InstallDriver))
+                {
+                    if (request.ManagementBrokerPath is null || request.ManagementBrokerHash is null)
+                        throw new InvalidDataException("InstallDriver requires the matching Com0ComSharp.Broker.exe beside the application.");
+                    ManagementBrokerInstaller.VerifyBrokerForInstall(request.ManagementBrokerPath, request.ManagementBrokerHash);
+                }
+                if (request.Commands.Any(c => c.Operation == Com0ComOperation.UninstallDriver))
+                {
+                    ManagementBrokerInstaller.StopForDriverRemoval();
+                    brokerStopped = true;
+                }
+                var client = new Com0ComClient(package, new() { Elevation = ElevationMode.RequireAdministrator, AllowLegacyDriver = request.AllowLegacy, Timeout = TimeSpan.FromMilliseconds(request.TimeoutMilliseconds) });
+                result = await client.ExecuteBatchAsync(request.Commands, operationCancellation.Token).ConfigureAwait(false);
+                if (result.Results.Any(r => r.Operation == Com0ComOperation.InstallDriver && r.Success))
+                {
+                    activeOperation = Com0ComOperation.InstallDriver;
+                    ManagementBrokerInstaller.Install(package, request.ManagementBrokerPath!, request.ManagementBrokerHash!, request.Hashes);
+                }
+                if (result.Results.Any(r => r.Operation == Com0ComOperation.UninstallDriver && r.Success))
+                {
+                    activeOperation = Com0ComOperation.UninstallDriver;
+                    ManagementBrokerInstaller.Uninstall();
+                    brokerStopped = false;
+                }
+                else if (brokerStopped)
+                {
+                    ManagementBrokerInstaller.RestoreAfterFailedDriverRemoval();
+                    brokerStopped = false;
+                }
             }
         }
         catch (Exception e)

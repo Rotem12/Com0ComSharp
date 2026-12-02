@@ -35,13 +35,36 @@ internal static class UsbWindowsDevices
         return id is not null && InterfacePath(id) is not null;
     }
 
-    internal static CommandResult Install(DriverPackage package)
+    internal static IReadOnlyList<DeviceStatus> GetDeviceStatus()
+    {
+        var result = new List<DeviceStatus>();
+        using var devices = DeviceSet.Empty();
+        if (ControllerInstanceId() is string id && devices.Open(id) is DeviceInfo controller)
+            result.Add(new DeviceStatus(id, "Com0ComSharp virtual USB controller", null, null, Problem(controller), IsStarted(controller))
+                { ProblemStatus = ReadProblemStatus(devices.Handle, ref controller) });
+        foreach (var device in UsbPortStore.Load())
+        {
+            foreach (var port in device.Endpoints)
+            {
+                if (FindPort(port.Serial) is not PortDevice serial || devices.Open(serial.InstanceId) is not DeviceInfo data) continue;
+                var endpoint = ReferenceEquals(port, device.A) ? "A" : "B";
+                result.Add(new DeviceStatus(serial.InstanceId, "Com0ComSharp virtual serial port", $"CNC{endpoint}{device.Index}", serial.Name, Problem(data), serial.Started)
+                    { ProblemStatus = ReadProblemStatus(devices.Handle, ref data) });
+            }
+        }
+        return result;
+    }
+
+    internal static CommandResult Install(DriverPackage package, Action<string>? recordStagedInf = null)
     {
         const Com0ComOperation operation = Com0ComOperation.InstallDriver;
         var path = Path.Combine(package.DirectoryPath, Inf);
-        if (ControllerReady()) return new(operation, 0, "The virtual serial controller is installed.", FailureKind.None);
+        if (ControllerReady() && StagedDriverPackage.IsInstalled(package))
+            return new(operation, 0, "The virtual serial controller is installed.", FailureKind.None);
         var published = new StringBuilder(260);
-        Check(SetupCopyOEMInfW(path, null, 1, 0, published, (uint)published.Capacity, out _, IntPtr.Zero));
+        var staged = SetupCopyOEMInfW(path, null, 1, 8, published, (uint)published.Capacity, out _, IntPtr.Zero); // SP_COPY_NOOVERWRITE
+        if (!staged && Marshal.GetLastWin32Error() != 80) Check(false); // Existing packages are shared.
+        if (staged) recordStagedInf?.Invoke(Path.GetFileName(published.ToString()));
         var stagedInf = StagedDriverPackage.GetDriverStoreLocation(published.ToString())
             ?? throw new IOException("The controller INF was not found in Windows DriverStore.");
         using var devices = DeviceSet.InClass(UsbClass, false);
@@ -65,6 +88,33 @@ internal static class UsbWindowsDevices
             if (created) DiUninstallDevice(IntPtr.Zero, devices.Handle, ref data, 0, out _);
             throw;
         }
+    }
+
+    internal static CommandResult CheckController()
+    {
+        const Com0ComOperation operation = Com0ComOperation.InstallDriver;
+        if (ControllerReady()) return new(operation, 0, "The virtual serial controller and broker are ready.", FailureKind.None);
+        var id = ControllerInstanceId();
+        using var devices = DeviceSet.Empty();
+        if (id is null || devices.Open(id) is not DeviceInfo data)
+            return new(operation, 2, "The virtual serial controller is missing.", FailureKind.NotInstalled);
+        var problem = Problem(data);
+        if (problem is 14) return new(operation, 3010, "Restart Windows to start the virtual serial controller.", FailureKind.None, true);
+        var blocked = problem is 48 or 52 || WindowsDiagnostics.IsDriverSigningStatus(ReadProblemStatus(devices.Handle, ref data));
+        return new(operation, -1, $"The virtual serial controller did not start (Device Manager code {problem}).",
+            blocked ? FailureKind.DriverBlocked : FailureKind.ProcessFailed);
+    }
+
+    internal static bool RemoveStagedInf(DriverPackage package, string publishedName)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(publishedName, @"\Aoem[0-9]+\.inf\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            throw new InvalidDataException("Invalid staged INF receipt.");
+        var inf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", publishedName);
+        if (!File.Exists(inf) || ManagementBrokerInstaller.HashFile(inf) != ManagementBrokerInstaller.HashFile(Path.Combine(package.DirectoryPath, Inf))) return true;
+        if (SetupUninstallOEMInfW(publishedName, 0, IntPtr.Zero)) return true;
+        if (unchecked((uint)Marshal.GetLastWin32Error()) == 0xe000023d) return false; // Another device still needs this INF.
+        Check(false);
+        return false;
     }
 
     internal static bool RemoveController()
@@ -237,6 +287,12 @@ internal static class UsbWindowsDevices
     {
         var number = uint.Parse(ComPortNames.Normalize(name).Substring(3), CultureInfo.InvariantCulture);
         if (WindowsDiagnostics.GetDosDeviceTarget(name) is not null) return;
+        using var devices = DeviceSet.InClass(PortsClass, false);
+        foreach (var data in devices.Enumerate())
+        {
+            using var key = devices.OpenKey(data, false);
+            if (string.Equals(key?.GetValue("PortName") as string, name, StringComparison.OrdinalIgnoreCase)) return;
+        }
         CheckCode(ComDBOpen(out var database));
         try { CheckCode(ComDBReleasePort(database, number)); }
         finally { ComDBClose(database); }
@@ -360,6 +416,7 @@ internal static class UsbWindowsDevices
     [StructLayout(LayoutKind.Sequential)] private struct DevicePropertyKey { public Guid Format; public uint Id; }
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupCopyOEMInfW(string source, string? media, uint mediaType, uint style, StringBuilder destination, uint size, out uint required, IntPtr component);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupUninstallOEMInfW(string inf, uint flags, IntPtr reserved);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] private static extern IntPtr SetupDiGetClassDevsW(ref Guid guid, string? enumerator, IntPtr window, uint flags);
     [DllImport("setupapi.dll", SetLastError = true)] private static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr classId, IntPtr window);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiOpenDeviceInfoW(IntPtr set, string id, IntPtr window, uint flags, ref DeviceInfo data);

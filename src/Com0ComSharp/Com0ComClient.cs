@@ -27,8 +27,12 @@ public sealed class Com0ComClient
     public Task<CommandResult> UninstallDriverAsync(CancellationToken cancellationToken = default) => ExecuteAsync(new() { Operation = Com0ComOperation.UninstallDriver }, cancellationToken);
     public Task<CommandResult> UpdateDriverAsync(CancellationToken cancellationToken = default) => ExecuteAsync(new() { Operation = Com0ComOperation.UpdateDriver }, cancellationToken);
     public Task<CommandResult> ReloadDriverAsync(CancellationToken cancellationToken = default) => ExecuteAsync(new() { Operation = Com0ComOperation.ReloadDriver }, cancellationToken);
-    public IReadOnlyList<VirtualPortPair> GetPairs() => WindowsDiagnostics.GetPairs();
-    public EnvironmentReport GetEnvironment() => WindowsDiagnostics.InspectEnvironment();
+    public IReadOnlyList<VirtualPortPair> GetPairs() => Package.IsUsb ? UsbPortStore.GetPairs() : WindowsDiagnostics.GetPairs();
+    public EnvironmentReport GetEnvironment()
+    {
+        var report = WindowsDiagnostics.InspectEnvironment();
+        return Package.IsUsb ? report with { Devices = UsbWindowsDevices.GetDeviceStatus() } : report;
+    }
 
     public async Task<CommandResult> ExecuteAsync(Com0ComCommand command, CancellationToken cancellationToken = default)
     {
@@ -45,6 +49,7 @@ public sealed class Com0ComClient
         foreach (var command in plan) { if (command is null) throw new ArgumentNullException(nameof(command)); command.ToArguments(); }
         cancellationToken.ThrowIfCancellationRequested();
         if (plan.Length == 0) return new([], 0);
+        if (Package.IsUsb) return await ExecuteUsbBatchAsync(plan, cancellationToken).ConfigureAwait(false);
         ValidatePackagePolicy(Package, plan, Options.AllowLegacyDriver);
         if (Options.ElevationHelperPath is not null && Options.Elevation == ElevationMode.Prompt)
             return await ElevationBroker.RunAsync(Package, plan, Options, cancellationToken).ConfigureAwait(false);
@@ -62,11 +67,40 @@ public sealed class Com0ComClient
         return new(results, plan.Length);
     }
 
+    private async Task<BatchResult> ExecuteUsbBatchAsync(Com0ComCommand[] plan, CancellationToken cancellationToken)
+    {
+        var api = new Com0ComApi(this);
+        var results = new List<CommandResult>();
+        foreach (var command in plan)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CommandResult result;
+            try
+            {
+                result = command.Operation switch
+                {
+                    Com0ComOperation.InstallDriver => await api.InstallDriverAsync(cancellationToken).ConfigureAwait(false),
+                    Com0ComOperation.UninstallDriver => await api.UninstallDriverAsync(cancellationToken).ConfigureAwait(false),
+                    Com0ComOperation.CreateNamedConnector or Com0ComOperation.CreateNamedPair or Com0ComOperation.ChangePort or Com0ComOperation.RemovePair
+                        => await api.ExecuteManagedAsync(command, cancellationToken).ConfigureAwait(false),
+                    Com0ComOperation.List => new(command.Operation, 0, string.Join(Environment.NewLine, GetPairs().Select(p => $"{p.Index}: {p.A?.EffectiveName} {p.B?.EffectiveName}".TrimEnd())), FailureKind.None),
+                    _ => new(command.Operation, -1, "Use named port creation, removal, listing or baud emulation with the signed driver.", FailureKind.ProcessFailed)
+                };
+            }
+            catch (Com0ComException e) { result = e.Result with { Operation = command.Operation }; }
+            results.Add(result);
+            if (!result.Success || result.RebootRequired) break;
+        }
+        return new(results, plan.Length);
+    }
+
     internal static void ValidatePackagePolicy(DriverPackage package, IEnumerable<Com0ComCommand> commands, bool allowLegacy)
     {
         if (!commands.Any(c => c.Operation is Com0ComOperation.InstallDriver or Com0ComOperation.CreatePair or Com0ComOperation.CreateNamedPair or Com0ComOperation.CreateNamedConnector or Com0ComOperation.UpdateDriver or Com0ComOperation.ReloadDriver)) return;
         var inspection = package.Inspect();
         if (!inspection.IntegrityVerified) throw new InvalidDataException("The driver catalog is untrusted or a driver/INF file does not match its signed catalog.");
+        if (package.IsUsb && !inspection.MicrosoftHardwareSigned)
+            throw new InvalidDataException("The signed virtual serial package was rejected by Windows signature verification.");
         if (!inspection.MicrosoftHardwareSigned && !allowLegacy)
             throw new InvalidOperationException("This is a legacy/third-party signed driver. Windows 11 compatibility is unverified. Set AllowLegacyDriver=true only for an explicit compatibility test or a deployment you have validated; it does not bypass Windows security policy.");
     }

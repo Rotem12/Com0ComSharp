@@ -1,11 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
-    <AssemblyName>Com0ComSharp.Tests</AssemblyName>
+    <TargetFrameworks>net8.0-windows;net48</TargetFrameworks>
+    <AssemblyName>Com0ComSharp.UsbSmoke</AssemblyName>
+    <PlatformTarget Condition="'$(TargetFramework)' == 'net48'">x86</PlatformTarget>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Com0ComSharp.Broker/Com0ComSharp.Broker.csproj" />
-    <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+    <ProjectReference Include="../../src/Com0ComSharp/Com0ComSharp.csproj" />
+    <PackageReference Include="System.IO.Ports" Version="8.0.0" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" Condition="'$(TargetFramework)' == 'net48'" />
   </ItemGroup>
 </Project>

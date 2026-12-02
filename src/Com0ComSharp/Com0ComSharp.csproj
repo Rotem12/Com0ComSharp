@@ -23,5 +23,6 @@
     <InternalsVisibleTo Include="Com0ComSharp.Tests" />
     <InternalsVisibleTo Include="Com0ComSharp.Broker" />
     <InternalsVisibleTo Include="Com0ComSharp.Tool" />
+    <InternalsVisibleTo Include="Com0ComSharp.UsbSmoke" />
   </ItemGroup>
 </Project>

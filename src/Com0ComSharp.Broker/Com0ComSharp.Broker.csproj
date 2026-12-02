@@ -8,6 +8,5 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Com0ComSharp/Com0ComSharp.csproj" />
-    <InternalsVisibleTo Include="Com0ComSharp.Tests" />
   </ItemGroup>
 </Project>

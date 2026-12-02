@@ -193,11 +193,9 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
             try { await Task.WhenAll(workers).ConfigureAwait(false); }
             finally
             {
-                lock (gate)
-                {
-                    foreach (var operation in pending.Values) operation.Dispose();
-                    pending.Clear();
-                }
+                foreach (var queue in new[] { tx.Reader, rx.Reader, notifications.Reader })
+                    while (queue.TryRead(out var transfer)) transfer.Cancellation.Dispose();
+                pending.Clear();
             }
         }
 
@@ -266,8 +264,8 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
                 Write(reply, 0, 4); // RET_UNLINK
                 Write(reply, 4, seq);
                 Write(reply, 20, active ? unchecked((uint)Cancelled) : 0);
-                QueueReply(reply);
                 if (active) cancellation!.Cancel();
+                QueueReply(reply);
             }
         }
 
@@ -281,14 +279,21 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
                     var data = await action(transfer).ConfigureAwait(false);
                     lock (gate)
                     {
-                        if (pending.Remove(transfer.Seq))
+                        if (RemovePending(transfer))
                             QueueReply(SubmitReply(transfer.Seq, 0, data, transfer.Data.Length + data.Length));
                     }
                 }
                 catch (OperationCanceledException) when (transfer.Cancellation.IsCancellationRequested) { }
-                finally { transfer.Cancellation.Dispose(); }
+                finally
+                {
+                    lock (gate) RemovePending(transfer);
+                    transfer.Cancellation.Dispose();
+                }
             }
         }
+
+        private bool RemovePending(Transfer transfer)
+            => pending.TryGetValue(transfer.Seq, out var current) && current == transfer.Cancellation && pending.Remove(transfer.Seq);
 
         private async Task<byte[]> TransmitAsync(Transfer t)
         {

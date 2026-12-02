@@ -1,33 +1,80 @@
 using System.Diagnostics;
 using System.IO.Ports;
+using System.Runtime.InteropServices;
 using Com0ComSharp;
-using Com0ComSharp.VirtualUsb;
 
-if (args.Length != 1 || !WindowsDiagnostics.IsAdministrator() || UsbWindowsDevices.ControllerInstanceId() is not null)
-    throw new InvalidOperationException("Use a disposable, elevated Windows test VM with no Com0ComSharp USB controller.");
-var package = DriverPackage.OpenUsb(args[0]);
-Com0ComClient.ValidatePackagePolicy(package, new[] { Com0ComCommand.InstallDriver() }, false);
-var initial = WindowsDiagnostics.GetReservedComPortNames();
+// Run on a disposable Windows VM with COM21 and COM22 free. The two client
+// phases have no helper path and must run as a standard local user.
+if (args.Length < 1) throw new ArgumentException("A smoke test phase is required.");
+using var log = args.Length == 2 ? new StreamWriter(args[1]) { AutoFlush = true } : null;
 try
 {
-    var install = UsbWindowsDevices.Install(package);
-    install.ThrowIfFailed();
-    if (install.RebootRequired) throw new InvalidOperationException("Controller installation needs a reboot.");
-    Console.WriteLine(install.Output);
-    var requested = Enumerable.Range(21, 200).Select(n => "COM" + n).Where(n => !WindowsDiagnostics.GetUnavailableComPortNames().Contains(n)).Take(2).ToArray();
+    var api = new Com0ComApi();
+    var admin = WindowsDiagnostics.IsAdministrator();
+    Write($"{args[0]} on {RuntimeInformation.FrameworkDescription}, {(Environment.Is64BitProcess ? "x64" : "x86")}, administrator={admin}");
+    switch (args[0])
+    {
+        case "install" when admin:
+            if (UsbWindowsDevices.ControllerInstanceId() is not null) throw new InvalidOperationException("Use a disposable VM with a clean driver store.");
+            Check(api.InstallDriver());
+            if (!api.Client.Package.Inspect().MicrosoftHardwareSigned || !api.GetEnvironment().DriverRunning)
+                throw new InvalidOperationException("The signed controller did not start.");
+            break;
+        case "uninstall" when admin:
+            Check(api.UninstallDriver());
+            Check(api.UninstallDriver());
+            if (UsbWindowsDevices.ControllerInstanceId() is not null || StagedDriverPackage.IsInstalled(api.Client.Package))
+                throw new InvalidOperationException("The virtual controller or driver package remains installed.");
+            break;
+        case "test" when !admin:
+            await TestPortsAsync(api);
+            break;
+        case "restored" when !admin:
+            if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The broker did not retain COM21.");
+            Check(api.InstallDriver()); // Wait for restore to finish without setup or elevation.
+            using (var reopened = Open("COM21")) Write("SerialPort.Open passed after restarting the broker service.");
+            Check(api.Stop());
+            AssertAbsent("COM21");
+            break;
+        default:
+            throw new InvalidOperationException("The requested phase needs a different Windows user token.");
+    }
+    return 0;
+}
+catch (Exception e)
+{
+    Write(e.ToString());
+    return 1;
+}
+
+async Task TestPortsAsync(Com0ComApi api)
+{
+    const string a = "COM21", b = "COM22";
+    AssertAbsent(a);
+    AssertAbsent(b);
+    var baseline = SerialPort.GetPortNames();
+    var reservations = WindowsDiagnostics.GetReservedComPortNames();
+    Check(api.InstallDriver());
+    Check(api.InstallDriver());
     foreach (var emulate in new[] { false, true })
     {
-        await using var a = new UsbIpSerialPort("C0C" + Guid.NewGuid().ToString("N"), emulate);
-        await using var b = new UsbIpSerialPort("C0C" + Guid.NewGuid().ToString("N"), emulate);
-        a.Peer = b;
-        b.Peer = a;
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
+        var clock = Stopwatch.StartNew();
+        var id = api.CreateDevice("COM21", emulate);
+        var created = clock.Elapsed.TotalMilliseconds;
+        var info = api.GetDeviceInfo(id);
+        if (info.A?.EffectiveName != a || info.B is not null || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
+            throw new InvalidOperationException("Expected one visible COM21 and no peer port.");
+        using (var serial = Open(a))
+            Write($"CreateDevice(\"COM21\", {emulate.ToString().ToLowerInvariant()}) + SerialPort.Open passed. Created in {created:F0} ms.");
+        api.SetBaudRateEmulation(id, !emulate);
+        if (api.GetDeviceInfo(id).A?.Parameters["EmuBR"] != (emulate ? "no" : "yes")) throw new InvalidOperationException("Baud emulation setting was not retained.");
+        Check(api.DestroyDevice(id));
+        AssertAbsent(a);
+
+        api.CreatePair(a, b, emulate);
+        using (var source = Open(a))
+        using (var receiver = Open(b))
         {
-            await Attach(a, requested[0], names);
-            await Attach(b, requested[1], names);
-            using var source = Open(requested[0]);
-            using var receiver = Open(requested[1]);
             var expected = Enumerable.Range(0, 30).Select(n => (byte)(n * 7)).ToArray();
             var actual = new byte[expected.Length];
             var time = Stopwatch.StartNew();
@@ -35,45 +82,31 @@ try
             for (var offset = 0; offset < actual.Length;) offset += receiver.Read(actual, offset, actual.Length - offset);
             await write;
             if (!actual.SequenceEqual(expected)) throw new IOException("Transfer mismatch.");
-            Console.WriteLine($"SerialPort.Open passed for {requested[0]} and {requested[1]}. Baud emulation {emulate}, 30 bytes at 300 baud in {time.Elapsed.TotalMilliseconds:F0} ms.");
+            Write($"Pair transfer, baud emulation {emulate}, 30 bytes at 300 baud in {time.Elapsed.TotalMilliseconds:F0} ms.");
             if (emulate && time.ElapsedMilliseconds < 920 || !emulate && time.ElapsedMilliseconds > 750)
                 throw new IOException("Unexpected baud emulation timing.");
         }
-        finally
-        {
-            foreach (var port in new[] { a, b })
-            {
-                var device = UsbWindowsDevices.FindPort(port.Serial);
-                if (port.HubPort != 0 && port.Connected) UsbWindowsDevices.Detach(port.HubPort);
-                if (UsbWindowsDevices.RemovePortRecords(port.Serial, device?.InstanceId)) throw new IOException("Temporary port needs a restart to remove.");
-            }
-            foreach (var name in names) UsbWindowsDevices.ReleaseName(name);
-        }
+        Check(api.Stop());
+        Check(api.Stop());
+        AssertAbsent(a);
+        AssertAbsent(b);
     }
-    if (!initial.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed during the smoke test.");
+    if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
+    api.CreateDevice("21", false); // Verify numeric strings and leave one device for the service restart phase.
 }
-finally { UsbWindowsDevices.RemoveController(); }
 
-static async Task Attach(UsbIpSerialPort port, string target, HashSet<string> names)
+void Check(CommandResult result)
 {
-    UsbWindowsDevices.ClaimName(target);
-    names.Add(target);
-    port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
-    var timeout = Stopwatch.StartNew();
-    UsbWindowsDevices.PortDevice? device;
-    while ((device = UsbWindowsDevices.FindPort(port.Serial))?.Started != true)
-    {
-        if (timeout.Elapsed > TimeSpan.FromSeconds(20)) throw new IOException("Windows did not enumerate the new USB COM port.");
-        await Task.Delay(50);
-    }
-    Console.WriteLine($"Windows enumerated {device.InstanceId} as {device.Name}.");
-    if (device.Name is { } original) names.Add(original);
-    if (UsbWindowsDevices.RenamePort(port.Serial, target)) throw new IOException("Windows requires a restart to rename the temporary port.");
-    while (!UsbWindowsDevices.NameReady(UsbWindowsDevices.FindPort(port.Serial), target))
-    {
-        if (timeout.Elapsed > TimeSpan.FromSeconds(25)) throw new IOException(target + " never became ready.");
-        await Task.Delay(50);
-    }
+    result.ThrowIfFailed();
+    if (result.RebootRequired) throw new InvalidOperationException(result.Output);
+    Write(result.Output);
+}
+
+void Write(string line) { if (log is null) Console.WriteLine(line); else log.WriteLine(line); }
+
+static void AssertAbsent(string name)
+{
+    if (SerialPort.GetPortNames().Contains(name, StringComparer.OrdinalIgnoreCase)) throw new IOException(name + " is still present.");
 }
 
 static SerialPort Open(string name)
