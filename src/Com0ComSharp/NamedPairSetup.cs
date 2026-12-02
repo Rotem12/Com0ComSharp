@@ -12,7 +12,7 @@ internal static class NamedPairSetup
     internal static async Task<CommandResult> RunAsync(Com0ComCommand command,
         Func<Com0ComCommand, CancellationToken, Task<CommandResult>> run,
         Func<IReadOnlyList<VirtualPortPair>> getPairs, Func<IReadOnlyList<VirtualPortPair>, IReadOnlyList<string>> getUnavailableNames,
-        Func<IReadOnlyList<DeviceStatus>> getDevices,
+        Func<IReadOnlyList<DeviceStatus>> getDevices, Func<DeviceStatus, string, bool> hasPortLink,
         CancellationToken cancellationToken)
     {
         command.ToArguments(); // Validate the complete request before mutation.
@@ -47,12 +47,20 @@ internal static class NamedPairSetup
             if (first.RebootRequired) return Result(first.ExitCode, FailureKind.RebootRequired, "Restart Windows before continuing pair configuration.", true);
             if (!createdIndex.HasValue || observed[0].A is null || observed[0].B is null)
                 return Result(-1, FailureKind.ProcessFailed, "Could not identify a newly created pair. No rename was attempted; inspect devices before retrying.");
-            VirtualPortPair? ReadPair() => getPairs().SingleOrDefault(p => p.Index == createdIndex.Value);
+            var index = createdIndex.Value;
+            (FailureKind Kind, string Message)? startupFailure = null;
+            Task<VirtualPortPair?> ObservePairAsync(Func<VirtualPortPair?, bool> ready) => ObserveAsync<VirtualPortPair?>(
+                () => getPairs().SingleOrDefault(p => p.Index == index),
+                pair =>
+                {
+                    if (ready(pair)) return true;
+                    startupFailure = WindowsDiagnostics.FindPairStartupFailure(getDevices(), index);
+                    return startupFailure.HasValue;
+                }, command.WaitSeconds, cancellationToken);
             bool StandardPort(VirtualPort? port) => port is not null && port.PortName.Equals("COM#", StringComparison.OrdinalIgnoreCase)
                 && !port.EffectiveName.Equals("COM#", StringComparison.OrdinalIgnoreCase);
-            var current = await ObserveAsync(ReadPair,
-                p => StandardPort(p?.A) && p?.B is not null,
-                command.WaitSeconds, cancellationToken).ConfigureAwait(false);
+            var current = await ObservePairAsync(p => StandardPort(p?.A) && p?.B is not null).ConfigureAwait(false);
+            if (startupFailure is { } start) return Result(-1, start.Kind, start.Message);
             if (current?.A is null || current.B is null)
                 return Result(-1, FailureKind.ProcessFailed, "The new endpoints were not discovered. Inspect driver/device status before retrying.");
             if (!StandardPort(current.A))
@@ -61,18 +69,20 @@ internal static class NamedPairSetup
             async Task<CommandResult?> CheckHealthAsync(VirtualPortPair pair, bool finalNames = false)
             {
                 var endpoints = new[] {
-                    (Id: pair.A!.Id, Name: finalNames ? (string?)a : pair.A.PortName == "COM#" ? pair.A.EffectiveName : null),
-                    (Id: pair.B!.Id, Name: finalNames ? b : pair.B.PortName == "COM#" ? pair.B.EffectiveName : null) };
-                string[] Unhealthy(IReadOnlyList<DeviceStatus> snapshot) => endpoints.Where(endpoint => !snapshot.Any(d => string.Equals(d.PortId, endpoint.Id, StringComparison.OrdinalIgnoreCase)
-                    && (endpoint.Name is null || string.Equals(d.PortName, endpoint.Name, StringComparison.OrdinalIgnoreCase)) && d.Healthy)).Select(p => p.Id).ToArray();
-                var devices = await ObserveAsync(getDevices,
-                    snapshot => Unhealthy(snapshot).Length == 0 || snapshot.Any(d => endpoints.Any(p => p.Id.Equals(d.PortId, StringComparison.OrdinalIgnoreCase)) && d.ProblemCode is 10 or 48 or 52),
-                    command.WaitSeconds, cancellationToken).ConfigureAwait(false);
-                var unhealthy = Unhealthy(devices);
-                if (unhealthy.Length == 0) return null;
-                var blocked = devices.Any(d => unhealthy.Contains(d.PortId, StringComparer.OrdinalIgnoreCase) && d.ProblemCode is 48 or 52);
-                return Result(-1, blocked ? FailureKind.DriverBlocked : FailureKind.ProcessFailed,
-                    "The requested COM endpoint and its paired device were not reported started without a device problem. Inspect GetEnvironment() before using the port.");
+                    (Id: pair.A!.Id, Name: finalNames ? a : pair.A.PortName == "COM#" ? pair.A.EffectiveName : null, Settings: command.PortA!),
+                    (Id: pair.B!.Id, Name: finalNames ? b : pair.B.PortName == "COM#" ? pair.B.EffectiveName : null, Settings: command.PortB!) };
+                bool Ready(IReadOnlyList<DeviceStatus> snapshot) => endpoints.All(endpoint => snapshot.Any(d => d.Healthy
+                    && string.Equals(d.PortId, endpoint.Id, StringComparison.OrdinalIgnoreCase)
+                    && (endpoint.Name is null || (string.Equals(d.PortName, endpoint.Name, StringComparison.OrdinalIgnoreCase)
+                        && (!finalNames || endpoint.Settings.PlugInMode == true || hasPortLink(d, endpoint.Name))))));
+                var devices = await ObserveAsync(getDevices, snapshot =>
+                {
+                    startupFailure = WindowsDiagnostics.FindPairStartupFailure(snapshot, index);
+                    return startupFailure.HasValue || Ready(snapshot);
+                }, command.WaitSeconds, cancellationToken).ConfigureAwait(false);
+                if (startupFailure is { } failed) return Result(-1, failed.Kind, failed.Message);
+                return Ready(devices) ? null : Result(-1, FailureKind.ProcessFailed,
+                    "The endpoints or their requested Windows COM mappings did not become ready. Inspect GetEnvironment() before using the port.");
             }
             var healthFailure = await CheckHealthAsync(current).ConfigureAwait(false);
             if (healthFailure is not null) return healthFailure;
@@ -100,7 +110,8 @@ internal static class NamedPairSetup
                     output.AppendLine(step.Output);
                     if (!step.Success) return Result(step.ExitCode, step.Failure, reboot: step.RebootRequired);
                     if (step.RebootRequired) return Result(step.ExitCode, FailureKind.RebootRequired, "Restart Windows before continuing pair configuration.", true);
-                    current = await ObserveAsync(ReadPair, Matches, command.WaitSeconds, cancellationToken).ConfigureAwait(false);
+                    current = await ObservePairAsync(Matches).ConfigureAwait(false);
+                    if (startupFailure is { } failed) return Result(-1, failed.Kind, failed.Message);
                     if (current?.A is null || current.B is null)
                         return Result(-1, FailureKind.ProcessFailed, "A pair endpoint disappeared during configuration. Inspect the partial pair before retrying.");
                     if (!Matches(current))

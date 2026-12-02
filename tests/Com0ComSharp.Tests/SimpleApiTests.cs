@@ -198,6 +198,31 @@ public sealed class SimpleApiTests
         Assert.Single(backend.Commands); // A failed endpoint must not be renamed or restarted.
     }
 
+    [Theory]
+    [InlineData(0xc0e90002u, FailureKind.DriverBlocked)]
+    [InlineData(0xc0000034u, FailureKind.ProcessFailed)]
+    public async Task FailedBusWithoutEndpointsReportsTheActualWindowsCause(uint status, FailureKind expected)
+    {
+        var backend = new PairBackend { BusProblemStatus = status };
+        var result = await backend.CreateConnectorAsync();
+        Assert.Equal(expected, result.Failure);
+        Assert.Equal(18, result.CreatedPairIndex);
+        Assert.Contains("Device Manager code 39", result.Output);
+        Assert.Contains($"0x{status:X8}", result.Output);
+        Assert.Single(backend.Commands);
+    }
+
+    [Fact]
+    public async Task HealthyEndpointWithARecordedNameNeedsALiveWindowsMapping()
+    {
+        var backend = new PairBackend { MissingLink = true };
+        var result = await backend.CreateConnectorAsync();
+        Assert.Equal(FailureKind.ProcessFailed, result.Failure);
+        Assert.Equal(18, result.CreatedPairIndex);
+        Assert.Contains("COM mappings", result.Output);
+        Assert.Equal("COM21", backend.Pairs.Single(p => p.Index == 18).A!.EffectiveName);
+    }
+
     [Fact]
     public async Task FinalDeviceNameMustStillMatchTheRequestedName()
     {
@@ -292,8 +317,10 @@ public sealed class SimpleApiTests
         public bool IgnoreRename;
         public bool DeviceNameMismatch;
         public bool DropAOnBConversion;
+        public bool MissingLink;
         public int FailStep, RebootStep;
         public uint DeviceProblem;
+        public uint? BusProblemStatus;
         public string? InstallOutput;
         public Action? AfterCreate;
         public Action? AfterDeviceRead;
@@ -316,11 +343,13 @@ public sealed class SimpleApiTests
                 {
                     DeviceReads++;
                     AfterDeviceRead?.Invoke();
+                    if (BusProblemStatus is uint status)
+                        return [new(@"ROOT\COM0COM\0018", "fixture bus", null, null, 39, false) { BusPairIndex = 18, ProblemStatus = status }];
                     var pending = PendingDeviceReads-- > 0;
-                    return Pairs.SelectMany(p => new[] { p.A!, p.B! }).Select(p => new DeviceStatus(p.Id, "fixture", p.Id,
+                    return Pairs.SelectMany(p => new[] { p.A, p.B }).OfType<VirtualPort>().Select(p => new DeviceStatus(p.Id, "fixture", p.Id,
                         p.Id == "CNCB18" && DeviceNameMismatch ? "COM99" : p.EffectiveName,
                         pending ? PendingProblem : p.Id == "CNCB18" ? DeviceProblem : 0, !pending && (p.Id != "CNCB18" || DeviceProblem == 0))).ToArray();
-                }, cancellationToken);
+                }, (_, name) => !MissingLink || !name.Equals("COM21", StringComparison.OrdinalIgnoreCase), cancellationToken);
 
         private Task<CommandResult> RunAsync(Com0ComCommand command, CancellationToken token)
         {
@@ -335,7 +364,7 @@ public sealed class SimpleApiTests
                 var number = Enumerable.Range(1, 4096).First(n => !used.Contains("COM" + n.ToString(CultureInfo.InvariantCulture)));
                 var text = $"CNCA18 PortName=COM#,RealPortName=COM{number},EmuBR={baud}\nCNCB18 PortName=CNCB18,EmuBR={(command.PortB!.EmulateBaudRate == true ? "yes" : "no")}";
                 if (command.PortB.HiddenMode == true) text += ",HiddenMode=yes";
-                Pairs = Pairs.Concat(SetupOutputParser.ParsePairs(text)).ToArray();
+                if (!BusProblemStatus.HasValue) Pairs = Pairs.Concat(SetupOutputParser.ParsePairs(text)).ToArray();
                 AfterCreate?.Invoke();
                 return Task.FromResult(new CommandResult(command.Operation, 0, InstallOutput ?? text, FailureKind.None, Commands.Count == RebootStep));
             }

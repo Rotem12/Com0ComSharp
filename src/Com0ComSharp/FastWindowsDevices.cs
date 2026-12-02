@@ -37,9 +37,11 @@ internal static class FastWindowsDevices
         {
             var a = ComPortNames.Normalize(command.PortA!.PortName);
             var b = command.Operation == Com0ComOperation.CreateNamedConnector ? null : ComPortNames.Normalize(command.PortB!.PortName);
+            var requestedNames = b is null ? new[] { a } : new[] { a, b };
             var unavailable = new HashSet<string>(WindowsDiagnostics.GetUnavailableComPortNames(), StringComparer.OrdinalIgnoreCase);
-            if (unavailable.Contains(a) || (b is not null && unavailable.Contains(b)))
-                return Result(32, FailureKind.PortNameInUse, "A requested COM name is already present or reserved.");
+            var inUse = requestedNames.FirstOrDefault(name => unavailable.Contains(name) || WindowsDiagnostics.GetDosDeviceTarget(name) is not null);
+            if (inUse is not null)
+                return Result(32, FailureKind.PortNameInUse, $"{inUse} is already present or reserved.");
             using var roots = new DeviceSet();
             var used = new HashSet<int>(roots.Roots().Select(r => r.Index));
             foreach (var record in Records()) used.Add(record.Index);
@@ -52,7 +54,7 @@ internal static class FastWindowsDevices
             using (var record = Registry.LocalMachine.CreateSubKey(ManagedPairs + "\\" + index, true)!)
                 record.SetValue("Names", Array.Empty<string>(), RegistryValueKind.MultiString);
             recorded = true;
-            foreach (var name in b is null ? new[] { a } : new[] { a, b })
+            foreach (var name in requestedNames)
             {
                 token.ThrowIfCancellationRequested();
                 Claim(name); claimed.Add(name);
@@ -79,22 +81,24 @@ internal static class FastWindowsDevices
             var reboot = await Task.Run(() => roots.Install(ref data, Path.Combine(package.DirectoryPath, "com0com.inf")), CancellationToken.None).ConfigureAwait(false);
             log.AppendLine($"Bind staged driver to new root: {binding.Elapsed.TotalMilliseconds:F1} ms.");
             if (reboot) return Result(3010, FailureKind.RebootRequired, "Restart Windows before using the ports.", true);
+            var idA = "CNCA" + index;
+            var idB = "CNCB" + index;
             var ready = Stopwatch.StartNew();
             while (true)
             {
                 token.ThrowIfCancellationRequested();
                 var devices = WindowsDiagnostics.GetPortDevices();
-                var ids = new[] { "CNCA" + index, "CNCB" + index };
-                var names = new[] { a, b };
-                var endpoints = ids.Select(id => devices.SingleOrDefault(d => string.Equals(d.PortId, id, StringComparison.OrdinalIgnoreCase))).ToArray();
-                if (endpoints.All(d => d?.Healthy == true) && Enumerable.Range(0, 2).All(i => names[i] is null || string.Equals(endpoints[i]!.PortName, names[i], StringComparison.OrdinalIgnoreCase)))
+                if (WindowsDiagnostics.FindPairStartupFailure(devices, index.Value) is { } failure)
+                    return Result(-1, failure.Kind, failure.Message + " The partial pair can be destroyed using its returned ID.");
+                var endpointA = devices.SingleOrDefault(d => d.PortId == idA);
+                var endpointB = devices.SingleOrDefault(d => d.PortId == idB);
+                if (EndpointReady(endpointA, a, command.PortA) && EndpointReady(endpointB, b, command.PortB!))
                 {
                     log.AppendLine($"Endpoints started: {ready.Elapsed.TotalMilliseconds:F1} ms; total {timer.Elapsed.TotalMilliseconds:F1} ms.");
                     return Result(0, FailureKind.None);
                 }
-                if (endpoints.Any(d => d?.ProblemCode is 48 or 52)) return Result(-1, FailureKind.DriverBlocked, "Windows blocked the driver. The partial pair can be destroyed using its returned ID.");
-                if (endpoints.Any(d => d?.ProblemCode == 10)) return Result(-1, FailureKind.ProcessFailed, "Windows could not start an endpoint.");
-                if (ready.Elapsed >= TimeSpan.FromSeconds(command.WaitSeconds)) return Result(-1, FailureKind.TimedOut, "The endpoints did not become ready. The partial pair remains.");
+                if (ready.Elapsed >= TimeSpan.FromSeconds(command.WaitSeconds))
+                    return Result(-1, FailureKind.TimedOut, "The endpoints or their requested Windows COM mappings did not become ready. The partial pair remains.");
                 await Task.Delay(25, token).ConfigureAwait(false);
             }
         }
@@ -102,7 +106,7 @@ internal static class FastWindowsDevices
         catch (Exception e) when (e is Win32Exception or IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             var code = e is Win32Exception native ? native.NativeErrorCode : -1;
-            return Result(code, code == 32 ? FailureKind.PortNameInUse : code is 577 or 1275 ? FailureKind.DriverBlocked : code == 5 || e is UnauthorizedAccessException or System.Security.SecurityException ? FailureKind.AccessDenied : FailureKind.ProcessFailed, e.Message);
+            return Result(code, code == 32 ? FailureKind.PortNameInUse : code is 577 or 1275 or 4551 ? FailureKind.DriverBlocked : code == 5 || e is UnauthorizedAccessException or System.Security.SecurityException ? FailureKind.AccessDenied : FailureKind.ProcessFailed, e.Message);
         }
         finally
         {
@@ -121,6 +125,9 @@ internal static class FastWindowsDevices
             finally { Gate.Release(); }
         }
     }
+
+    private static bool EndpointReady(DeviceStatus? device, string? name, PortSettings settings)
+        => device?.Healthy == true && (name is null || settings.PlugInMode == true || WindowsDiagnostics.HasPortLink(device, name));
 
     internal static async Task<CommandResult?> TryRemoveAsync(Com0ComCommand command, CancellationToken token)
     {
@@ -224,7 +231,9 @@ internal static class FastWindowsDevices
         _ = settings.ToParameterString();
         var values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         if (settings.PortName is not null and not "-" and not "*") values["PortName"] = settings.PortName;
-        void Flag(string name, bool? value) { if (value.HasValue) values[name] = value.Value ? 1 : 0; }
+        // setupc writes 0xFFFFFFFF for yes. For HiddenMode, 1 only hides
+        // the device's PortName property and still publishes SERIALCOMM.
+        void Flag(string name, bool? value) { if (value.HasValue) values[name] = value.Value ? -1 : 0; }
         Flag("EmuBR", settings.EmulateBaudRate); Flag("EmuOverrun", settings.EmulateOverrun); Flag("PlugInMode", settings.PlugInMode);
         Flag("ExclusiveMode", settings.ExclusiveMode); Flag("HiddenMode", settings.HiddenMode); Flag("AllDataBits", settings.AllDataBits);
         if (settings.NoiseProbability.HasValue) values["EmuNoise"] = (int)(settings.NoiseProbability.Value * 100000000m);

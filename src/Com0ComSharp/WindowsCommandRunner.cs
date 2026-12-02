@@ -30,7 +30,8 @@ public sealed class WindowsCommandRunner : ICom0ComCommandRunner
                 ? await FastWindowsDevices.CreateAsync(package, command, setupCancellation.Token).ConfigureAwait(false)
                 : await NamedPairSetup.RunAsync(command,
                 (step, token) => RunAsync(package, step, options, token),
-                WindowsDiagnostics.GetPairs, WindowsDiagnostics.GetUnavailableComPortNames, WindowsDiagnostics.GetPortDevices, setupCancellation.Token).ConfigureAwait(false);
+                WindowsDiagnostics.GetPairs, WindowsDiagnostics.GetUnavailableComPortNames,
+                WindowsDiagnostics.GetPortDevices, WindowsDiagnostics.HasPortLink, setupCancellation.Token).ConfigureAwait(false);
             return result.Failure == FailureKind.Cancelled && setupTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested
                 ? result with { Failure = FailureKind.TimedOut } : result;
         }

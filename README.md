@@ -17,8 +17,6 @@ api.Stop(); // Removes all com0com pairs on this PC.
 
 First use installs the driver and automatic-start broker with one Windows administrator prompt. Later create, destroy, configure, and stop calls need no elevation. `InstallDriver()` is optional; its result reports whether a restart is needed. `UninstallDriver()` removes both components with elevation.
 
-Port names accept `"COM21"`, `"21"`, or `21`. Use `CreatePair("COM21", "COM22")` for two connected ports. Set the actual baud rate when opening `SerialPort`.
+Port names accept `"COM21"`, `"21"`, or `21`. Open `"COM21"` with `SerialPort` and set the actual baud rate there. Use `CreatePair("COM21", "COM22")` for two connected COM ports.
 
-Version 0.8 creates and removes ports directly through the installed broker. Repeated `CreateDevice()` and `DestroyDevice()` calls measured about 0.15 seconds on the test PC.
-
-The legacy signed driver can be blocked by Windows 11 security policy. [Setup](docs/deployment.md) · [VSPE usage](docs/vspe-migration.md) · [.NET Framework](docs/framework-compatibility.md)
+Windows can reject the legacy driver under its [driver policy](https://support.microsoft.com/en-us/windows/hardware/drivers/the-windows-driver-policy). [Setup](docs/deployment.md) · [VSPE usage](docs/vspe-migration.md) · [.NET Framework](docs/framework-compatibility.md)

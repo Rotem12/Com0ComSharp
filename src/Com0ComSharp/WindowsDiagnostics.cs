@@ -11,6 +11,9 @@ namespace Com0ComSharp;
 /// <summary>Read-only discovery; does not invoke setupc or request elevation.</summary>
 public static class WindowsDiagnostics
 {
+    private const string RootPrefix = @"ROOT\COM0COM\";
+    private static readonly Guid DeviceProblemPropertySet = new("4340a6c5-93fa-4706-972c-7b648008a5a7");
+
     public static bool IsAdministrator()
     {
         EnsureWindows();
@@ -101,26 +104,77 @@ public static class WindowsDiagnostics
                 if (!service.Equals("com0com", StringComparison.OrdinalIgnoreCase) && !hardwareIds.Contains("com0com", StringComparison.OrdinalIgnoreCase)) continue;
                 var instance = new StringBuilder(1024);
                 if (!SetupDiGetDeviceInstanceIdW(handle, ref data, instance, instance.Capacity, out _)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                var instanceId = instance.ToString();
+                var isBus = instanceId.StartsWith(RootPrefix, StringComparison.OrdinalIgnoreCase);
                 var description = Property(handle, ref data, 12);
                 if (description.Length == 0) description = Property(handle, ref data, 0);
                 var physicalName = Property(handle, ref data, 14);
-                var match = Regex.Match(physicalName + " " + instance + " " + description, @"CNC[AB][0-9]{1,6}(?![0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-                var id = match.Success ? match.Value.ToUpperInvariant() : null;
+                var id = isBus ? null : EndpointId(instanceId, physicalName, description);
                 string? realName = null;
+                int? busPairIndex = null;
                 var keyHandle = SetupDiOpenDevRegKey(handle, ref data, 1, 0, 1, 0x20019); // DIREG_DEV, KEY_READ
                 if (keyHandle != new IntPtr(-1))
                 {
                     using var safe = new Microsoft.Win32.SafeHandles.SafeRegistryHandle(keyHandle, true);
                     using var key = RegistryKey.FromHandle(safe);
                     realName = key.GetValue("PortName") as string;
+                    if (isBus && key.GetValue("PortNum") is int pairIndex) busPairIndex = pairIndex;
                 }
                 var statusAvailable = CM_Get_DevNode_Status(out var status, out var problem, data.DevInst, 0) == 0;
-                results.Add(new(instance.ToString(), description, id, realName, statusAvailable ? problem : null, statusAvailable && (status & 8) != 0));
+                results.Add(new(instanceId, description, id, realName, statusAvailable ? problem : null, statusAvailable && (status & 8) != 0)
+                {
+                    BusPairIndex = busPairIndex,
+                    PhysicalDeviceName = physicalName,
+                    ProblemStatus = statusAvailable && problem != 0 ? ReadProblemStatus(handle, ref data) : null
+                });
             }
             return results;
         }
         finally { SetupDiDestroyDeviceInfoList(handle); }
     }
+
+    private static string? EndpointId(string instanceId, string physicalName, string description)
+    {
+        var match = Regex.Match(instanceId + " " + physicalName + " " + description, @"CNC[AB][0-9]{1,6}(?![0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return match.Success ? match.Value.ToUpperInvariant() : null;
+    }
+
+    private static uint? ReadProblemStatus(IntPtr handle, ref DeviceInfo data)
+    {
+        var property = new DevicePropertyKey { Format = DeviceProblemPropertySet, Id = 12 }; // DEVPKEY_Device_ProblemStatus
+        return SetupDiGetDevicePropertyW(handle, ref data, ref property, out var type, out var status, sizeof(uint), out _, 0)
+            && type == 0x18 && status != 0 ? status : null; // DEVPROP_TYPE_NTSTATUS
+    }
+
+    internal static (FailureKind Kind, string Message)? FindPairStartupFailure(IReadOnlyList<DeviceStatus> devices, int index)
+    {
+        var a = "CNCA" + index;
+        var b = "CNCB" + index;
+        foreach (var device in devices)
+        {
+            if (device.BusPairIndex != index && device.PortId != a && device.PortId != b) continue;
+            var blocked = device.ProblemCode is 48 or 52 || device.ProblemStatus is
+                0xc000036b or 0xc000036c or 0xc0000428 or 0xc0000603 or 0xc0000605 or 0xc0e90002;
+            if (!blocked && device.ProblemCode is not (10 or 39)) continue;
+            var message = blocked ? "Windows blocked com0com from loading" : "Windows could not start the com0com device";
+            var status = device.ProblemStatus is uint code ? $", NTSTATUS 0x{code:X8}" : "";
+            return (blocked ? FailureKind.DriverBlocked : FailureKind.ProcessFailed,
+                $"{message} ({device.InstanceId}, Device Manager code {device.ProblemCode}{status}).");
+        }
+        return null;
+    }
+
+    internal static string? GetDosDeviceTarget(string name)
+    {
+        var buffer = new StringBuilder(1024);
+        return QueryDosDeviceW(name, buffer, (uint)buffer.Capacity) == 0 ? null : buffer.ToString();
+    }
+
+    // The com0com driver maps a COM name to its physical device object. A
+    // registry PortName or PnP Started flag alone cannot verify that link.
+    internal static bool HasPortLink(DeviceStatus device, string name)
+        => device.PhysicalDeviceName is { Length: > 0 } target
+            && string.Equals(GetDosDeviceTarget(name), target, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Lists present endpoints and reads their configuration from the driver's registry keys.</summary>
     public static IReadOnlyList<VirtualPortPair> GetPairs()
@@ -207,6 +261,7 @@ public static class WindowsDiagnostics
         return SetupDiGetDeviceRegistryPropertyW(handle, ref data, property, out _, bytes, (uint)bytes.Length, out _) ? Encoding.Unicode.GetString(bytes).TrimEnd('\0') : "";
     }
     [StructLayout(LayoutKind.Sequential)] private struct DeviceInfo { public uint Size; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential)] private struct DevicePropertyKey { public Guid Format; public uint Id; }
     [StructLayout(LayoutKind.Sequential)] private struct CodeIntegrityInfo { public uint Length, Options; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WindowsVersionInfo
@@ -220,8 +275,10 @@ public static class WindowsDiagnostics
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr SetupDiGetClassDevsW(ref Guid guid, string? enumerator, IntPtr window, uint flags);
     [DllImport("setupapi.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiEnumDeviceInfo(IntPtr handle, uint index, ref DeviceInfo data);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr handle, ref DeviceInfo data, uint property, out uint type, [Out] byte[] buffer, uint size, out uint required);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiGetDevicePropertyW(IntPtr handle, ref DeviceInfo data, ref DevicePropertyKey property, out uint type, out uint value, uint size, out uint required, uint flags);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiGetDeviceInstanceIdW(IntPtr handle, ref DeviceInfo data, StringBuilder buffer, int size, out int required);
     [DllImport("setupapi.dll", SetLastError = true)] private static extern IntPtr SetupDiOpenDevRegKey(IntPtr handle, ref DeviceInfo data, uint scope, uint profile, uint keyType, uint access);
     [DllImport("setupapi.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr handle);
     [DllImport("cfgmgr32.dll")] private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] private static extern uint QueryDosDeviceW(string name, StringBuilder target, uint capacity);
 }

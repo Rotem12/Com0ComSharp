@@ -53,12 +53,21 @@ public class FastWindowsDevicesTests
             hiddenMode: false, noiseProbability: 0.99999999m, additionalReadTotalTimeout: uint.MaxValue,
             cts: new(PinSource.LocalDtr, true), dsr: new(PinSource.RemoteOpen), ring: new(PinSource.On)));
         Assert.Equal("COM21", values["PortName"]);
-        Assert.Equal(1, values["EmuBR"]); Assert.Equal(0, values["HiddenMode"]);
+        Assert.Equal(-1, values["EmuBR"]); Assert.Equal(0, values["HiddenMode"]);
         Assert.Equal(99999999, values["EmuNoise"]); Assert.Equal(-1, values["AddRTTO"]);
         Assert.Equal(unchecked((int)0x80000200), values["cts"]);
         Assert.Equal(0x80, values["dsr"]); Assert.Equal(0x10000000, values["ri"]);
         Assert.False(values.ContainsKey("EmuOverrun"));
         Assert.False(FastWindowsDevices.SettingsValues(new(portName: "-")).ContainsKey("PortName"));
+    }
+
+    [Fact]
+    public void ConnectorPeerUsesTheNativeHiddenMask()
+    {
+        var connector = Com0ComCommand.CreateNamedConnector("COM21");
+        var peer = FastWindowsDevices.SettingsValues(connector.PortB!);
+        Assert.Equal(-1, peer["HiddenMode"]); // 0xFFFFFFFF suppresses the SERIALCOMM entry.
+        Assert.False(peer.ContainsKey("PortName"));
     }
 
     [Theory]

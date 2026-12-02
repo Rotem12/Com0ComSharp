@@ -6,7 +6,7 @@ internal sealed record ManagementBrokerRequest(Dictionary<string, string> Packag
 
 internal static class ManagementBrokerProtocol
 {
-    internal const int Version = 6; // Targeted class install and root-first removal.
+    internal const int Version = 7; // Native hidden mode and named port readiness checks.
 
     internal static async Task<CommandResult> ProcessAsync(DriverPackage package, string json,
         Func<Com0ComCommand, bool, CancellationToken, Task<CommandResult>> execute,

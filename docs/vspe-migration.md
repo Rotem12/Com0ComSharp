@@ -22,7 +22,7 @@ api.Stop();
 | Remove one device | `DestroyDevice(id)` |
 | Remove all com0com pairs on the PC | `Stop()` |
 
-Ports are active when created and persist until destroyed. Save the returned ID; IDs need not be consecutive. The Connector uses a hidden paired endpoint and does not reproduce VSPE's multi-client behavior. Splitter and network devices are unsupported.
+Ports are active when created and persist until destroyed. Save the returned ID for cleanup. Open the requested `COM` name with `SerialPort`. `CNCA` and `CNCB` are the driver's endpoint IDs. Use a Pair when two applications each need their own `COM` port. Splitter and network devices are unsupported.
 
 The baud flag enables emulation; set the actual speed in `SerialPort`. Methods also have `Async` versions for UI applications. Failures throw `Com0ComException`; `Result` includes the failure, restart status, and any partially created pair ID.
 

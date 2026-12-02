@@ -18,7 +18,8 @@ public sealed record CommandResult(Com0ComOperation Operation, int ExitCode, str
         // setupc usually collapses Windows errors to exit code 1. Preserve its entire log for diagnosis.
         if (failure != FailureKind.None)
         {
-            if (output.Contains("0x00000241", StringComparison.OrdinalIgnoreCase) || output.Contains("0x000004FB", StringComparison.OrdinalIgnoreCase) || output.Contains("Code 52", StringComparison.OrdinalIgnoreCase)) failure = FailureKind.DriverBlocked;
+            if (output.Contains("0x00000241", StringComparison.OrdinalIgnoreCase) || output.Contains("0x000004FB", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("0x000011C7", StringComparison.OrdinalIgnoreCase) || output.Contains("Code 52", StringComparison.OrdinalIgnoreCase)) failure = FailureKind.DriverBlocked;
             else if (output.Contains("0x00000005", StringComparison.OrdinalIgnoreCase)) failure = FailureKind.AccessDenied;
         }
         return new(operation, exitCode, output, failure, reboot);
@@ -73,7 +74,11 @@ public sealed record VirtualPortPair(int Index, VirtualPort? A, VirtualPort? B);
 /// <summary>Observed device status, independent of installer return codes.</summary>
 public sealed record DeviceStatus(string InstanceId, string Description, string? PortId, string? PortName, uint? ProblemCode, bool Started)
 {
+    /// <summary>The underlying Windows NTSTATUS, when a device problem provides one.</summary>
+    public uint? ProblemStatus { get; init; }
     public bool Healthy => Started && ProblemCode == 0;
+    internal int? BusPairIndex { get; init; }
+    internal string? PhysicalDeviceName { get; init; }
 }
 
 public sealed record EnvironmentReport(string OperatingSystem, string Architecture, bool IsAdministrator, bool? SecureBootEnabled, bool? MemoryIntegrityRunning, IReadOnlyList<DeviceStatus> Devices, IReadOnlyList<string> Notes)
