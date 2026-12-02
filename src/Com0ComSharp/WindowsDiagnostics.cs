@@ -153,8 +153,7 @@ public static class WindowsDiagnostics
         foreach (var device in devices)
         {
             if (device.BusPairIndex != index && device.PortId != a && device.PortId != b) continue;
-            var blocked = device.ProblemCode is 48 or 52 || device.ProblemStatus is
-                0xc000036b or 0xc000036c or 0xc0000428 or 0xc0000603 or 0xc0000605 or 0xc0e90002;
+            var blocked = device.ProblemCode is 48 or 52 || IsDriverSigningStatus(device.ProblemStatus);
             if (!blocked && device.ProblemCode is not (10 or 39)) continue;
             var message = blocked ? "Windows blocked com0com from loading" : "Windows could not start the com0com device";
             var status = device.ProblemStatus is uint code ? $", NTSTATUS 0x{code:X8}" : "";
@@ -163,6 +162,9 @@ public static class WindowsDiagnostics
         }
         return null;
     }
+
+    internal static bool IsDriverSigningStatus(uint? status)
+        => status is 0xc000036b or 0xc000036c or 0xc0000428 or 0xc0000603 or 0xc0000605 or 0xc0e90002;
 
     internal static string? GetDosDeviceTarget(string name)
     {

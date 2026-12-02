@@ -1,0 +1,7 @@
+USB/IP Win2 0.9.8.1, x64
+https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1
+
+The original signed controller files were extracted unchanged from the
+SerialLoom 0.5.0 distribution. Kernel signature and catalog membership were
+verified with Windows SignTool. The extension filter is not included.
+https://github.com/RahulP5/SerialLoom/releases/tag/v0.5.0

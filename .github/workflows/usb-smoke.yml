@@ -1,0 +1,25 @@
+name: signed USB serial smoke test
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/signed-usb-backend]
+permissions:
+  contents: read
+jobs:
+  serial:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Install the signed controller and open temporary COM ports
+        run: dotnet run --project samples/Com0ComSharp.UsbSmoke -c Release -- third_party/usbip-win2
+      - name: Capture Windows driver outcome
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-Content "$env:SystemRoot/INF/setupapi.dev.log" -Tail 500 | Select-String 'Com0ComSharpUsb','usbip2','!!!' -SimpleMatch | Select-Object -Last 45 | ForEach-Object Line
