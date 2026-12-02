@@ -35,6 +35,20 @@ try
         case "test" when !admin:
             await TestPortsAsync(api);
             break;
+        case "probe-second-open" when !admin:
+            if (!SerialPort.GetPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase))
+                throw new IOException("COM21 disappeared from enumeration.");
+            try
+            {
+                using var reopened = Open("COM21");
+                Write("A second process opened the listed COM21.");
+                return 0;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Write($"COM21 listed, open rejected: {e.GetType().Name} (0x{e.HResult:X8}) {e.Message}");
+                return 2;
+            }
         case "restored" when !admin:
             if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The broker did not retain COM21.");
             Check(api.InstallDriver()); // Wait for restore to finish without setup or elevation.
@@ -73,7 +87,11 @@ async Task TestPortsAsync(Com0ComApi api)
         if (info.A?.EffectiveName != a || info.B is not null || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
             throw new InvalidOperationException("Expected one visible COM21 and no peer port.");
         using (var serial = Open(a))
+        {
             Write($"CreateDevice(\"COM21\", {emulate.ToString().ToLowerInvariant()}) + SerialPort.Open passed. Created in {created:F0} ms.");
+            ProbeSecondProcess(2);
+        }
+        ProbeSecondProcess(0);
         api.SetBaudRateEmulation(id, !emulate);
         if (api.GetDeviceInfo(id).A?.Parameters["EmuBR"] != (emulate ? "no" : "yes")) throw new InvalidOperationException("Baud emulation setting was not retained.");
         Check(api.DestroyDevice(id));
@@ -101,6 +119,24 @@ async Task TestPortsAsync(Com0ComApi api)
     }
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
     api.CreateDevice("21", false); // Verify numeric strings and leave one device for the service restart phase.
+}
+
+void ProbeSecondProcess(int expectedExit)
+{
+    using var current = Process.GetCurrentProcess();
+    using var peer = Process.Start(new ProcessStartInfo(current.MainModule!.FileName!, "probe-second-open")
+    {
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        CreateNoWindow = true
+    }) ?? throw new IOException("Could not launch the second COM client.");
+    if (!peer.WaitForExit(15000))
+    {
+        peer.Kill();
+        throw new TimeoutException("The second COM client did not exit.");
+    }
+    Write(peer.StandardOutput.ReadToEnd().TrimEnd());
+    if (peer.ExitCode != expectedExit) throw new IOException($"Unexpected result from the second COM client (exit {peer.ExitCode}).");
 }
 
 void Check(CommandResult result)
