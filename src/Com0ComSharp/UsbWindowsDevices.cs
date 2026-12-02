@@ -19,7 +19,7 @@ internal static class UsbWindowsDevices
     private static readonly Guid ControllerInterface = new("b4030c06-dc5f-4fcc-87eb-e5515a0935c0");
     private const string VirtualUsbPrefix = @"USB\VID_FFFF&PID_C05C";
     private const uint NoSuchDevice = 0xe000020b;
-    private const uint DifInstallDevice = 2, DifRegisterDevice = 0x19, DifPropertyChange = 0x12;
+    private const uint DifRegisterDevice = 0x19, DifPropertyChange = 0x12;
 
     internal static string? ControllerInstanceId()
     {
@@ -42,13 +42,15 @@ internal static class UsbWindowsDevices
         if (ControllerReady()) return new(operation, 0, "The virtual serial controller is installed.", FailureKind.None);
         var published = new StringBuilder(260);
         Check(SetupCopyOEMInfW(path, null, 1, 0, published, (uint)published.Capacity, out _, IntPtr.Zero));
+        var stagedInf = StagedDriverPackage.GetDriverStoreLocation(published.ToString())
+            ?? throw new IOException("The controller INF was not found in Windows DriverStore.");
         using var devices = DeviceSet.InClass(UsbClass, false);
         var existing = devices.Enumerate().Where(d => IsController(devices.InstanceId(d))).ToArray();
         var created = existing.Length == 0;
         var data = created ? devices.RegisterController() : existing.Single();
         try
         {
-            if (devices.Install(ref data, path)) return new(operation, 3010, "Restart Windows to start the virtual serial controller.", FailureKind.None, true);
+            if (devices.Install(ref data, stagedInf)) return new(operation, 3010, "Restart Windows to start the virtual serial controller.", FailureKind.None, true);
             if (!WaitForController(devices.InstanceId(data)))
             {
                 var problem = Problem(data);
@@ -331,9 +333,8 @@ internal static class UsbWindowsDevices
             Check(SetupDiBuildDriverInfoList(Handle, ref data, 2));
             var driver = new FastWindowsDevices.DriverInfo { Size = (uint)Marshal.SizeOf<FastWindowsDevices.DriverInfo>(), Description = "", Manufacturer = "", Provider = "" };
             Check(SetupDiEnumDriverInfoW(Handle, ref data, 2, 0, ref driver));
-            Check(SetupDiSetSelectedDriverW(Handle, ref data, ref driver));
-            Check(SetupDiCallClassInstaller(DifInstallDevice, Handle, ref data));
-            return FastWindowsDevices.RequiresReboot(ReadInstallParams(ref data).Flags);
+            Check(DiInstallDevice(IntPtr.Zero, Handle, ref data, ref driver, 2, out var reboot));
+            return reboot;
         }
 
         internal bool Restart(ref DeviceInfo data)
@@ -373,7 +374,6 @@ internal static class UsbWindowsDevices
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiSetDeviceInstallParamsW(IntPtr set, ref DeviceInfo data, ref FastWindowsDevices.InstallParameters parameters);
     [DllImport("setupapi.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiBuildDriverInfoList(IntPtr set, ref DeviceInfo data, uint type);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiEnumDriverInfoW(IntPtr set, ref DeviceInfo data, uint type, uint index, ref FastWindowsDevices.DriverInfo driver);
-    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiSetSelectedDriverW(IntPtr set, ref DeviceInfo data, ref FastWindowsDevices.DriverInfo driver);
     [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiSetClassInstallParamsW(IntPtr set, ref DeviceInfo data, ref PropertyChange change, uint size);
     [DllImport("setupapi.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern uint CM_Get_Device_Interface_List_SizeW(out uint size, ref Guid interfaceId, string deviceId, uint flags);
@@ -384,6 +384,7 @@ internal static class UsbWindowsDevices
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, uint inputSize, [Out] byte[]? output, uint outputSize, out uint bytes, IntPtr overlapped);
     [DllImport("newdev.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DiUninstallDevice(IntPtr window, IntPtr set, ref DeviceInfo data, uint flags, [MarshalAs(UnmanagedType.Bool)] out bool reboot);
+    [DllImport("newdev.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DiInstallDevice(IntPtr window, IntPtr set, ref DeviceInfo data, ref FastWindowsDevices.DriverInfo driver, uint flags, [MarshalAs(UnmanagedType.Bool)] out bool reboot);
     [DllImport("msports.dll")] private static extern int ComDBOpen(out IntPtr database);
     [DllImport("msports.dll")] private static extern int ComDBClose(IntPtr database);
     [DllImport("msports.dll")] private static extern int ComDBClaimPort(IntPtr database, uint number, [MarshalAs(UnmanagedType.Bool)] bool force, [MarshalAs(UnmanagedType.Bool)] out bool forced);

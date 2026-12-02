@@ -11,7 +11,7 @@ internal static class StagedDriverPackage
         isInDriverStore ??= IsInDriverStore;
         // preinstall publishes these INFs before any device (or kernel service)
         // exists. Match the actual package, rather than the Services/com0com key.
-        var remaining = new[] { "com0com.inf", "cncport.inf", "comport.inf" }
+        var remaining = (package.IsUsb ? new[] { UsbWindowsDevices.Inf } : new[] { "com0com.inf", "cncport.inf", "comport.inf" })
             .Select(name => Path.Combine(package.DirectoryPath, name))
             .Select(path => new { Hash = ManagementBrokerInstaller.HashFile(path), Length = new FileInfo(path).Length })
             .ToList();
@@ -32,10 +32,13 @@ internal static class StagedDriverPackage
     }
 
     internal static bool IsInDriverStore(string publishedInf)
+        => GetDriverStoreLocation(publishedInf) is not null;
+
+    internal static string? GetDriverStoreLocation(string publishedInf)
     {
         var location = new StringBuilder(260);
         return SetupGetInfDriverStoreLocationW(publishedInf, IntPtr.Zero, null, location, (uint)location.Capacity, out _)
-            && File.Exists(location.ToString());
+            && File.Exists(location.ToString()) ? location.ToString() : null;
     }
 
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
