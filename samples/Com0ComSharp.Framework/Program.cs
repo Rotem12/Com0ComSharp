@@ -51,13 +51,11 @@ internal static class Program
     }
 
     // A migration example, compiled as C# 7.3 but never run by this read-only sample.
-    private static void PairLifecycleExample(string nativeDirectory)
+    private static void DeviceLifecycleExample()
     {
-        var helper = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Com0ComSharp.Tool.exe");
-        var api = new Com0ComApi(nativeDirectory, new ClientOptions(
-            elevation: ElevationMode.Prompt, elevationHelperPath: helper, allowLegacyDriver: true));
-        int deviceId = api.CreateDevice(21, emulateBaudRate: true);
+        var api = new Com0ComApi();
+        int deviceId = api.CreateDevice(21, emulateBaudRate: false);
         api.DestroyDevice(deviceId);
-        api.Stop(); // Removes every com0com pair; the shared driver remains installed.
+        api.Stop();
     }
 }

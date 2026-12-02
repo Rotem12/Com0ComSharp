@@ -1,27 +1,20 @@
 # Setup
 
-1. Reference the release's `Com0ComSharp` NuGet package.
-2. Extract `Com0ComSharp.Helpers.win-x64.zip` beside your application. It contains the setup helper and broker, works with all supported .NET versions, and needs no separate .NET installation.
-3. Extract the native com0com driver files using 7-Zip:
+Extract the matching `Com0ComSharp.Helpers.win-x64.zip` into your application directory. Keep the `UsbDriver` folder beside `Com0ComSharp.Tool.exe` and `Com0ComSharp.Broker.exe`. The x64 helpers also support x86 .NET Framework apps on Windows x64.
 
-   ```powershell
-   .\scripts\Get-DriverPackage.ps1 -OutputDirectory C:\MyApp\com0com
-   ```
-
-Use the API normally; first use requests Windows administrator approval and installs both components. A standard user may need administrator credentials. Subsequent port operations use the broker, which starts automatically after reboot.
-
-To run setup explicitly:
+Create ports directly to install on first use. Call `InstallDriver()` to check whether Windows needs a restart before creating a port.
 
 ```csharp
-var api = new Com0ComApi(@"C:\MyApp\com0com",
-    new ClientOptions(allowLegacyDriver: true));
-var setup = api.InstallDriver();
-if (setup.RebootRequired) return; // Tell the user to restart Windows.
-int id = api.CreateDevice(21, true);
+var api = new Com0ComApi();
+var result = api.InstallDriver();
+if (result.RebootRequired)
+{
+    // Ask the user to restart Windows and then retry.
+    return;
+}
+int id = api.CreateDevice("COM21", false);
 ```
 
-Replace the NuGet package and both helpers together when updating. Older broker installations request one approval to update. Keep your native driver directory available to the application.
+On a standard account, Windows asks for administrator credentials during setup. Organizations can run setup once as part of managed deployment. The broker starts automatically and restores saved devices after a restart.
 
-Ports appear in com0com's Device Manager category and work with `SerialPort`. Advanced commands can set `UseStandardPortsClass: true` to use Windows' standard Ports category, which takes longer to create.
-
-`api.UninstallDriver()` removes all com0com pairs, the driver, and broker with administrator approval. The library never restarts Windows or changes its security settings.
+`DestroyDevice(id)` removes a device. `Stop()` removes all devices. `UninstallDriver()` removes the service and driver with administrator approval.

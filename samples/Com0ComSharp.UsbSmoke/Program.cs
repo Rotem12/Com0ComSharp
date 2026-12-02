@@ -20,6 +20,12 @@ try
             if (!api.Client.Package.Inspect().MicrosoftHardwareSigned || !api.GetEnvironment().DriverRunning)
                 throw new InvalidOperationException("The signed controller did not start.");
             break;
+        case "auto-install" when admin:
+            if (UsbWindowsDevices.ControllerInstanceId() is not null) throw new InvalidOperationException("Automatic setup needs a clean test VM.");
+            var installed = api.CreateDevice("COM21", false);
+            using (var port = Open("COM21")) Write("First API use installed the driver and opened COM21.");
+            Check(api.DestroyDevice(installed));
+            break;
         case "uninstall" when admin:
             Check(api.UninstallDriver());
             Check(api.UninstallDriver());
@@ -54,8 +60,10 @@ async Task TestPortsAsync(Com0ComApi api)
     AssertAbsent(b);
     var baseline = SerialPort.GetPortNames();
     var reservations = WindowsDiagnostics.GetReservedComPortNames();
+    var migrated = new Com0ComApi(Path.Combine(AppContext.BaseDirectory, "com0com"), new ClientOptions(allowLegacyDriver: true));
+    if (!migrated.Client.Package.IsUsb) throw new InvalidOperationException("The old constructor did not find the signed bundle.");
     Check(api.InstallDriver());
-    Check(api.InstallDriver());
+    Check(migrated.InstallDriver());
     foreach (var emulate in new[] { false, true })
     {
         var clock = Stopwatch.StartNew();

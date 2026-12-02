@@ -12,15 +12,15 @@ if (args.Length == 0 || args[0] is "--help" or "help")
           diagnose [--package DIRECTORY]
           list
           download --out INSTALLER.exe
-          install-driver --package DIRECTORY --allow-legacy
-          create --package DIRECTORY --a COM21 [--b COM22] --allow-legacy
-          destroy --package DIRECTORY --index N
-          change --package DIRECTORY --port CNCA0 --settings-file SETTINGS.json
-          stop --package DIRECTORY
-          uninstall-driver --package DIRECTORY
+          install-driver
+          create --a COM21 [--b COM22]
+          destroy --index N
+          change --port CNCA0 --settings-file SETTINGS.json
+          stop
+          uninstall-driver
           native-help --package DIRECTORY
         First-time setup requests administrator approval. Normal port operations use the installed broker.
-        stop removes all com0com pairs; uninstall-driver also removes the driver and broker.
+        stop removes all virtual serial devices. uninstall-driver removes the driver and broker.
         Add --require-admin to disable elevation prompts.
         """);
     return 0;
@@ -41,19 +41,19 @@ try
     string Required(string key) => options.TryGetValue(key, out var value) ? value : throw new ArgumentException("Missing " + key);
     string? Optional(string key) => options.TryGetValue(key, out var value) ? value : null;
     if (args[0] == "download") { Console.WriteLine(await DriverDownload.DownloadInstallerAsync(Required("--out"))); return 0; }
+    var package = Optional("--package") is string specified ? DriverPackage.Open(specified) : FindPackage();
     if (args[0] == "diagnose")
     {
-        var package = Optional("--package") is string path ? DriverPackage.Open(path) : WindowsDiagnostics.FindInstalledPackage();
         var version = typeof(Com0ComApi).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        var status = WindowsServiceStatus.Query();
+        var status = WindowsServiceStatus.Query(ManagementBrokerLocation.ServiceName(package?.IsUsb == true));
         var readiness = package is null ? null : await new ManagementBrokerClient(package, new ClientOptions(timeout: TimeSpan.FromSeconds(5))).ProbeAsync(default);
         Console.WriteLine(JsonSerializer.Serialize(new { LibraryVersion = version, BrokerService = status, Readiness = readiness,
-            Environment = WindowsDiagnostics.InspectEnvironment(), Package = package?.DirectoryPath, Signing = package?.Inspect() }, json));
+            Environment = package is null ? WindowsDiagnostics.InspectEnvironment() : new Com0ComClient(package).GetEnvironment(),
+            Package = package?.DirectoryPath, Signing = package?.Inspect() }, json));
         return 0;
     }
-    if (args[0] == "list") { Console.WriteLine(JsonSerializer.Serialize(WindowsDiagnostics.GetPairs(), json)); return 0; }
-    var native = Optional("--package") is string specified ? DriverPackage.Open(specified)
-        : WindowsDiagnostics.FindInstalledPackage() ?? throw new ArgumentException("Specify --package with the extracted driver directory.");
+    if (args[0] == "list") { Console.WriteLine(JsonSerializer.Serialize(package is null ? WindowsDiagnostics.GetPairs() : new Com0ComClient(package).GetPairs(), json)); return 0; }
+    var native = package ?? throw new ArgumentException("Deploy the helpers with the UsbDriver folder or specify --package DIRECTORY.");
     var api = new Com0ComApi(native.DirectoryPath, new ClientOptions(
         elevation: options.ContainsKey("--require-admin") ? ElevationMode.RequireAdministrator : ElevationMode.Prompt,
         allowLegacyDriver: options.ContainsKey("--allow-legacy")));
@@ -83,4 +83,11 @@ catch (Exception e) when (e is ArgumentException or InvalidOperationException or
 {
     Console.Error.WriteLine(e.Message);
     return 1;
+}
+
+static DriverPackage? FindPackage()
+{
+    foreach (var directory in new[] { Path.Combine(AppContext.BaseDirectory, "UsbDriver"), ManagementBrokerLocation.DriverDirectory(true) })
+        if (File.Exists(Path.Combine(directory, UsbWindowsDevices.Inf))) return DriverPackage.OpenUsb(directory);
+    return WindowsDiagnostics.FindInstalledPackage();
 }

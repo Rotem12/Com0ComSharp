@@ -20,6 +20,30 @@ internal static class ManagementBrokerInstaller
         if (!package.IsUsb || !IsAdministrator() || !Environment.Is64BitProcess)
             throw new InvalidOperationException("Virtual serial setup requires the 64-bit administrator helper.");
         package.VerifyUsbFiles();
+        // Two apps can both discover an absent service before either UAC
+        // dialog completes. Only one setup process may change it at a time.
+        using var setup = new Mutex(false, @"Global\Com0ComSharp.UsbSetup");
+        try
+        {
+            if (!setup.WaitOne(TimeSpan.FromSeconds(60))) throw new TimeoutException("Another virtual serial setup is still running.");
+        }
+        catch (AbandonedMutexException) { }
+        try
+        {
+            return ExecuteUsbSetupLocked(package, operation, brokerPath, brokerHash, packageHashes);
+        }
+        finally { setup.ReleaseMutex(); }
+    }
+
+    private static CommandResult ExecuteUsbSetupLocked(DriverPackage package, Com0ComOperation operation, string? brokerPath,
+        string? brokerHash, IReadOnlyDictionary<string, string> packageHashes)
+    {
+        if (operation == Com0ComOperation.InstallDriver)
+        {
+            var options = new ClientOptions(timeout: TimeSpan.FromSeconds(5));
+            var ready = new ManagementBrokerClient(package, options).ProbeAsync(CancellationToken.None).GetAwaiter().GetResult();
+            if (ready.Success) return ready;
+        }
         return operation switch
         {
             Com0ComOperation.InstallDriver when brokerPath is not null && brokerHash is not null => Install(package, brokerPath, brokerHash, packageHashes),

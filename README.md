@@ -1,22 +1,22 @@
 # Com0ComSharp
 
-Manage com0com virtual serial ports from C# on Windows. Supports .NET Framework 4.6.2–4.8.1 and .NET 8–10.
+Virtual COM ports for C# on Windows x64. Supports .NET Framework 4.6.2–4.8.1 and .NET 8–10.
 
-Download the [NuGet package and helpers](https://github.com/Rotem12/Com0ComSharp/releases/latest). Extract `Com0ComSharp.Helpers.win-x64.zip` beside your app. Get the native driver files with [`Get-DriverPackage.ps1`](scripts/Get-DriverPackage.ps1).
+Install the NuGet package and extract `Com0ComSharp.Helpers.win-x64.zip` beside your app. The bundle includes the Microsoft-signed driver. [Download](https://github.com/Rotem12/Com0ComSharp/releases/latest)
 
 ```csharp
 using Com0ComSharp;
+using System.IO.Ports;
 
-var api = new Com0ComApi(@"C:\MyApp\com0com",
-    new ClientOptions(allowLegacyDriver: true));
-
-int id = api.CreateDevice("COM21", emulateBaudRate: true);
+var api = new Com0ComApi();
+int id = api.CreateDevice("COM21", false);
+using (var port = new SerialPort("COM21", 9600))
+{
+    port.Open();
+}
 api.DestroyDevice(id);
-api.Stop(); // Removes all com0com pairs on this PC.
 ```
 
-First use installs the driver and automatic-start broker with one Windows administrator prompt. Later create, destroy, configure, and stop calls need no elevation. `InstallDriver()` is optional; its result reports whether a restart is needed. `UninstallDriver()` removes both components with elevation.
+First use installs the driver and auto-start service with one Windows administrator prompt. Create, destroy, and `Stop()` calls run as a standard user after setup. `InstallDriver()` lets you run setup explicitly.
 
-Port names accept `"COM21"`, `"21"`, or `21`. Open `"COM21"` with `SerialPort` and set the actual baud rate there. Use `CreatePair("COM21", "COM22")` for two connected COM ports.
-
-Windows can reject the legacy driver under its [driver policy](https://support.microsoft.com/en-us/windows/hardware/drivers/the-windows-driver-policy). [Setup](docs/deployment.md) · [VSPE usage](docs/vspe-migration.md) · [.NET Framework](docs/framework-compatibility.md)
+Use `true` to emulate baud, `CreatePair("COM21", "COM22")` for two connected ports, and `Stop()` to remove all devices. [Setup](docs/deployment.md) · [VSPE usage](docs/vspe-migration.md) · [.NET Framework](docs/framework-compatibility.md)

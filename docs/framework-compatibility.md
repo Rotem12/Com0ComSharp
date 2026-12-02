@@ -4,7 +4,7 @@ The same NuGet package supports Framework 4.6.2–4.8.1 and .NET 8–10. API cal
 
 Use the helpers from `Com0ComSharp.Helpers.win-x64.zip` with any supported application, including x86 Framework apps on x64 Windows. The broker and helper are self-contained.
 
-`Com0ComSharp.Tool.net48.zip` is an optional Framework 4.8 helper. Extract all its files and also deploy `Com0ComSharp.Broker.exe` from the helpers archive.
+`Com0ComSharp.Tool.net48.zip` is an optional Framework 4.8 helper. Deploy it with `Com0ComSharp.Broker.exe` and `UsbDriver` from the matching helpers archive.
 
 Enable binding redirects in Framework executable projects and deploy the generated `.exe.config`:
 

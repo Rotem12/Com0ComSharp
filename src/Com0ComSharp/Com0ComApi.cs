@@ -257,11 +257,13 @@ public sealed class Com0ComApi
     {
         cancellationToken.ThrowIfCancellationRequested();
         var options = Client.Options;
+        var path = options.ManagementBrokerPath;
+        if (command.Operation == Com0ComOperation.InstallDriver && (path is null || !File.Exists(path)))
+            throw new FileNotFoundException("Deploy Com0ComSharp.Broker.exe from the matching helpers archive for first-time setup.", path);
         var administrator = WindowsDiagnostics.IsAdministrator();
         if (administrator && Environment.Is64BitProcess)
         {
-            var path = options.ManagementBrokerPath;
-            var hash = command.Operation == Com0ComOperation.InstallDriver && path is not null && File.Exists(path)
+            var hash = command.Operation == Com0ComOperation.InstallDriver && path is not null
                 ? ManagementBrokerInstaller.HashFile(path) : null;
             return ManagementBrokerInstaller.ExecuteUsbSetup(Client.Package, command.Operation, path, hash, Client.Package.Fingerprint());
         }

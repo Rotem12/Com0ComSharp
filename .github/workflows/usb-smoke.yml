@@ -29,6 +29,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish src/Com0ComSharp.Broker -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .artifacts/broker
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish src/Com0ComSharp.Tool -c Release -f net8.0-windows -r win-x64 --self-contained true -p:PublishSingleFile=true -o .artifacts/tool
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item .artifacts/broker/Com0ComSharp.Broker.exe $modern
           foreach ($runtime in @($modern, $framework)) {
             Copy-Item third_party/usbip-win2 (Join-Path $runtime 'UsbDriver') -Recurse
@@ -47,6 +49,9 @@ jobs:
             if ($result.ExitCode -ne 0 -or !(Test-Path $logFile)) { throw "$phase failed with exit $($result.ExitCode)." }
           }
           try {
+            if (!(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object SID -eq $account.SID)) {
+              Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+            }
             icacls $testRoot /grant ('*' + $account.SID.Value + ':(OI)(CI)RX') | Out-Null
             if ($LASTEXITCODE) { throw 'Could not grant the temporary user read access.' }
             icacls $logs /grant ('*' + $account.SID.Value + ':(OI)(CI)M') | Out-Null
@@ -60,6 +65,11 @@ jobs:
               Restart-Service Com0ComSharpUsbBroker
               Invoke-StandardUserTest $runtime restored
             }
+            & $installer uninstall
+            if ($LASTEXITCODE) { throw 'Driver removal before the first-use test failed.' }
+            Copy-Item .artifacts/tool/Com0ComSharp.Tool.exe, .artifacts/broker/Com0ComSharp.Broker.exe $framework
+            & (Join-Path $framework 'Com0ComSharp.UsbSmoke.exe') auto-install
+            if ($LASTEXITCODE) { throw 'First-use setup from x86 .NET Framework failed.' }
           } finally {
             try {
               & $installer uninstall

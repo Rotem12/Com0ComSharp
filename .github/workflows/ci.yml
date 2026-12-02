@@ -51,11 +51,13 @@ jobs:
           Copy-Item .artifacts/tool/Com0ComSharp.Tool.exe .artifacts/helpers/
           Copy-Item .artifacts/broker/Com0ComSharp.Broker.exe .artifacts/helpers/
           Copy-Item LICENSE .artifacts/helpers/
+          Copy-Item third_party/usbip-win2 .artifacts/helpers/UsbDriver -Recurse
           $taskRuntime = (Get-Content src/Com0ComSharp.Broker/bin/Release/net8.0-windows/win-x64/Com0ComSharp.Broker.runtimeconfig.json -Raw | ConvertFrom-Json).runtimeOptions.includedFrameworks[0].version
           $taskCache = (dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', ''
           $taskRuntimePackage = Join-Path $taskCache "microsoft.netcore.app.runtime.win-x64/$taskRuntime"
           New-Item -ItemType Directory -Path .artifacts/helpers/licenses -Force | Out-Null
           Copy-Item "$taskRuntimePackage/LICENSE.TXT", "$taskRuntimePackage/THIRD-PARTY-NOTICES.TXT" .artifacts/helpers/licenses/
+          Copy-Item third_party/SerialLoom.MIT.txt .artifacts/helpers/licenses/
           Compress-Archive -Path .artifacts/helpers/* -DestinationPath .artifacts/Com0ComSharp.Helpers.win-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
