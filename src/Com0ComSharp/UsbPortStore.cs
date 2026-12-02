@@ -13,7 +13,17 @@ internal sealed record UsbDeviceRecord(int Index, UsbPortRecord A, UsbPortRecord
 {
     // An incomplete create or remove is cleaned up when the service next starts.
     public bool Active { get; set; }
-    internal IEnumerable<UsbPortRecord> Endpoints => B is null ? new[] { A } : new[] { A, B };
+    public UsbPortRecord? Bridge { get; set; }
+    public bool BridgeReady { get; set; }
+    internal IEnumerable<UsbPortRecord> Endpoints
+    {
+        get
+        {
+            yield return A;
+            if (B is not null) yield return B;
+            if (Bridge is not null) yield return Bridge;
+        }
+    }
 
     internal VirtualPortPair ToPair() => new(Index, ToPort(A, "A"), B is null ? null : ToPort(B, "B"));
 
@@ -58,13 +68,17 @@ internal static class UsbPortStore
     internal static bool RemoveDeviceRecords(UsbDeviceRecord device)
     {
         foreach (var port in device.Endpoints)
-        {
-            if (UsbWindowsDevices.RemovePortRecords(port.Serial, port.InstanceId)) return true;
-            if (port.OriginalName is not null) UsbWindowsDevices.ReleaseName(port.OriginalName);
-            if (port.NameClaimed) UsbWindowsDevices.ReleaseName(port.Name);
-            port.NameClaimed = false;
-            port.OriginalName = null;
-        }
+            if (RemovePortRecord(port)) return true;
+        return false;
+    }
+
+    internal static bool RemovePortRecord(UsbPortRecord port)
+    {
+        if (UsbWindowsDevices.RemovePortRecords(port.Serial, port.InstanceId)) return true;
+        if (port.OriginalName is not null) UsbWindowsDevices.ReleaseName(port.OriginalName);
+        if (port.NameClaimed) UsbWindowsDevices.ReleaseName(port.Name);
+        port.NameClaimed = false;
+        port.OriginalName = null;
         return false;
     }
 }

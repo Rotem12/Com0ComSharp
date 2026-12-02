@@ -99,6 +99,16 @@ public sealed class Com0ComApi
     public Task<int> CreateDeviceAsync(int portNumber, bool emulateBaudRate = false, CancellationToken cancellationToken = default)
         => CreateDeviceAsync("COM" + portNumber.ToString(CultureInfo.InvariantCulture), emulateBaudRate, cancellationToken);
 
+    /// <summary>Gets the COM name to pass to the bridge's SerialPort. The other application opens the connector's public port name.</summary>
+    public string GetBridgePortName(string portName) => GetBridgePortNameAsync(portName).GetAwaiter().GetResult();
+    public async Task<string> GetBridgePortNameAsync(string portName, CancellationToken cancellationToken = default)
+    {
+        if (!Client.Package.IsUsb) throw new NotSupportedException("Bridge ports require the bundled signed driver and broker.");
+        var result = Check(await ExecuteManagedAsync(Com0ComCommand.GetBridgePortName(portName), cancellationToken).ConfigureAwait(false));
+        if (result.RebootRequired) throw new Com0ComException(result with { Failure = FailureKind.RebootRequired });
+        return result.BridgePortName ?? throw new InvalidDataException("The broker did not return the bridge COM name.");
+    }
+
     /// <summary>Creates a VSPE Connector from its port index and baud-emulation flag, such as CreateDevice("Connector", "21;1").</summary>
     public int CreateDevice(string name, string initString)
     {

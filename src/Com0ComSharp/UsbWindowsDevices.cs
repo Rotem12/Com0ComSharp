@@ -270,6 +270,24 @@ internal static class UsbWindowsDevices
         return string.Equals(serial?.GetValue(target) as string, name, StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static void HideBridgePort(string serial, string name)
+    {
+        var port = FindPort(serial);
+        var target = WindowsDiagnostics.GetDosDeviceTarget(name);
+        if (port?.Started != true || !string.Equals(port.Name, name, StringComparison.OrdinalIgnoreCase) || target is null)
+            throw new IOException("Windows did not finish registering the bridge port.");
+
+        // SerialPort.GetPortNames reads this inventory. Keep the DOS link and
+        // COM reservation so a SerialPort given the bridge name can still open it.
+        using var inventory = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM", writable: true)
+            ?? throw new IOException("Windows did not publish the serial port inventory.");
+        var value = inventory.GetValue(target) as string;
+        if (value is null) return;
+        if (!string.Equals(value, name, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The serial inventory changed while configuring the bridge port.");
+        inventory.DeleteValue(target, throwOnMissingValue: false);
+    }
+
     internal static void ClaimName(string name)
     {
         var number = uint.Parse(ComPortNames.Normalize(name).Substring(3), CultureInfo.InvariantCulture);

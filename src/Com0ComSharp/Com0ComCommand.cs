@@ -8,7 +8,7 @@ public enum Com0ComOperation
 {
     InstallDriver, CreatePair, RemovePair, ChangePort, List, Help, BusyNames,
     UpdateDriver, ReloadDriver, UninstallDriver, EnableAll, DisableAll,
-    CleanOldInfFiles, UpdateFriendlyNames, ListFriendlyNames, CreateNamedPair, CreateNamedConnector
+    CleanOldInfFiles, UpdateFriendlyNames, ListFriendlyNames, CreateNamedPair, CreateNamedConnector, GetBridgePortName
 }
 
 /// <summary>An allowlisted setupc operation; there is no arbitrary shell command interface.</summary>
@@ -59,6 +59,8 @@ public sealed record Com0ComCommand
         => new() { Operation = Com0ComOperation.CreateNamedConnector,
             PortA = new(portName: ComPortNames.Normalize(portName), emulateBaudRate: emulateBaudRate),
             PortB = new(portName: "-", hiddenMode: true) };
+    public static Com0ComCommand GetBridgePortName(string portName) => new() { Operation = Com0ComOperation.GetBridgePortName,
+        PortA = new(portName: ComPortNames.Normalize(portName)) };
     public static Com0ComCommand RemovePair(int pairIndex) => new() { Operation = Com0ComOperation.RemovePair, PairIndex = pairIndex };
     public static Com0ComCommand ChangePort(string portId, PortSettings settings) => new() { Operation = Com0ComOperation.ChangePort, PortId = portId, PortA = settings };
 
@@ -87,6 +89,12 @@ public sealed record Com0ComCommand
                 args.Add("install");
                 args.Add((PortA! with { PortName = "COM#" }).ToParameterString());
                 args.Add(PortB!.ToParameterString());
+                break;
+            case Com0ComOperation.GetBridgePortName:
+                if (PortA != new PortSettings(portName: ComPortNames.Normalize(PortA?.PortName)) || PortB is not null || PairIndex.HasValue)
+                    throw new ArgumentException("Specify the connector's public COM name.");
+                args.Add("bridge");
+                args.Add(PortA!.PortName!);
                 break;
             case Com0ComOperation.CreatePair:
                 if (PortA?.RealPortName is not null || PortB?.RealPortName is not null)

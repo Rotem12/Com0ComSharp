@@ -2,11 +2,15 @@ using System.Text.Json;
 
 namespace Com0ComSharp;
 
-internal sealed record ManagementBrokerRequest(Dictionary<string, string> PackageHashes, Com0ComCommand? Command, bool StopAll, bool AllowLegacy, bool Ping = false);
+internal sealed record ManagementBrokerRequest(Dictionary<string, string> PackageHashes, Com0ComCommand? Command, bool StopAll, bool AllowLegacy, bool Ping = false)
+{
+    public int? ProtocolVersion { get; init; }
+}
 
 internal static class ManagementBrokerProtocol
 {
     internal const int Version = 7; // Native hidden mode and named port readiness checks.
+    internal const int UsbVersion = 8; // Connector bridge endpoints.
 
     internal static async Task<CommandResult> ProcessAsync(DriverPackage package, string json,
         Func<Com0ComCommand, bool, CancellationToken, Task<CommandResult>> execute,
@@ -23,7 +27,7 @@ internal static class ManagementBrokerProtocol
             return (driverStaged()
                 ? checkController?.Invoke() ?? new CommandResult(Com0ComOperation.InstallDriver, 0, "The driver package and management service are installed.", FailureKind.None)
                 : new CommandResult(Com0ComOperation.InstallDriver, 2, "The driver package is absent from Windows DriverStore.", FailureKind.NotInstalled))
-                with { BrokerProtocolVersion = Version };
+                with { BrokerProtocolVersion = package.IsUsb && request.ProtocolVersion >= UsbVersion ? UsbVersion : Version };
         if (request.StopAll)
         {
             foreach (var pair in getPairs())
@@ -36,7 +40,8 @@ internal static class ManagementBrokerProtocol
             return new(Com0ComOperation.RemovePair, 0, "All virtual serial devices were removed. The driver and broker remain installed.", FailureKind.None);
         }
         var command = request.Command ?? throw new InvalidDataException("A management command is required.");
-        if (command.Operation is not (Com0ComOperation.CreateNamedPair or Com0ComOperation.CreateNamedConnector or Com0ComOperation.RemovePair or Com0ComOperation.ChangePort))
+        if (command.Operation is not (Com0ComOperation.CreateNamedPair or Com0ComOperation.CreateNamedConnector or Com0ComOperation.RemovePair or Com0ComOperation.ChangePort)
+            && !(package.IsUsb && command.Operation == Com0ComOperation.GetBridgePortName))
             throw new InvalidDataException("The management service accepts only port creation, removal, and configuration.");
         _ = command.ToArguments();
         return await execute(command, request.AllowLegacy, cancellationToken).ConfigureAwait(false);

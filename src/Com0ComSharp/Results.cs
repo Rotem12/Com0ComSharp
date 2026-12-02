@@ -7,6 +7,8 @@ public sealed record CommandResult(Com0ComOperation Operation, int ExitCode, str
 {
     /// <summary>For named pair creation, the actual allocated ID, also retained when later configuration fails.</summary>
     public int? CreatedPairIndex { get; init; }
+    /// <summary>Local COM name for the bridge side of a virtual connector.</summary>
+    public string? BridgePortName { get; init; }
     /// <summary>Protocol version returned by the installed management service during its readiness check.</summary>
     public int? BrokerProtocolVersion { get; init; }
     public bool Success => ExitCode is 0 or 3010 or 1641 && Failure == FailureKind.None;

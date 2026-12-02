@@ -35,24 +35,27 @@ try
         case "test" when !admin:
             await TestPortsAsync(api);
             break;
-        case "probe-second-open" when !admin:
+        case "bridge-peer" when !admin:
             if (!SerialPort.GetPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase))
                 throw new IOException("COM21 disappeared from enumeration.");
-            try
+            using (var external = Open("COM21"))
             {
-                using var reopened = Open("COM21");
-                Write("A second process opened the listed COM21.");
-                return 0;
+                var data = AppPayload();
+                var time = Stopwatch.StartNew();
+                external.Write(data, 0, data.Length);
+                var reply = new byte[BridgePayload().Length];
+                for (var offset = 0; offset < reply.Length;) offset += external.Read(reply, offset, reply.Length - offset);
+                if (!reply.SequenceEqual(BridgePayload())) throw new IOException("The second process received incorrect bridge data.");
+                Write($"External process opened COM21 and exchanged bytes in {time.ElapsedMilliseconds} ms.");
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Write($"COM21 listed, open rejected: {e.GetType().Name} (0x{e.HResult:X8}) {e.Message}");
-                return 2;
-            }
+            break;
         case "restored" when !admin:
             if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The broker did not retain COM21.");
             Check(api.InstallDriver()); // Wait for restore to finish without setup or elevation.
-            using (var reopened = Open("COM21")) Write("SerialPort.Open passed after restarting the broker service.");
+            var savedBridge = UsbPortStore.Load().Single().Bridge?.Name ?? throw new InvalidOperationException("The broker lost the saved bridge alias.");
+            if (api.GetBridgePortName("COM21") != savedBridge) throw new InvalidOperationException("The bridge alias changed across a service restart.");
+            await TestBridgeAsync(savedBridge).ConfigureAwait(false);
+            Write("Both processes reopened the connector after restarting the broker service.");
             Check(api.Stop());
             AssertAbsent("COM21");
             break;
@@ -86,12 +89,13 @@ async Task TestPortsAsync(Com0ComApi api)
         var info = api.GetDeviceInfo(id);
         if (info.A?.EffectiveName != a || info.B is not null || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
             throw new InvalidOperationException("Expected one visible COM21 and no peer port.");
-        using (var serial = Open(a))
-        {
-            Write($"CreateDevice(\"COM21\", {emulate.ToString().ToLowerInvariant()}) + SerialPort.Open passed. Created in {created:F0} ms.");
-            ProbeSecondProcess(2);
-        }
-        ProbeSecondProcess(0);
+        var bridge = api.GetBridgePortName("21");
+        if (bridge == a || bridge != api.GetBridgePortName(a) || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
+            throw new InvalidOperationException("Expected a stable, undiscoverable bridge port behind COM21.");
+        var bridgeTime = await TestBridgeAsync(bridge).ConfigureAwait(false);
+        Write($"COM21 with baud emulation {emulate}: CreateDevice took {created:F0} ms. The bridge received DataReceived and the other process received its reply.");
+        if (emulate && bridgeTime < 1840 || !emulate && bridgeTime > 1200)
+            throw new IOException("Unexpected baud emulation timing across the bridge.");
         api.SetBaudRateEmulation(id, !emulate);
         if (api.GetDeviceInfo(id).A?.Parameters["EmuBR"] != (emulate ? "no" : "yes")) throw new InvalidOperationException("Baud emulation setting was not retained.");
         Check(api.DestroyDevice(id));
@@ -118,26 +122,58 @@ async Task TestPortsAsync(Com0ComApi api)
         AssertAbsent(b);
     }
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
-    api.CreateDevice("21", false); // Verify numeric strings and leave one device for the service restart phase.
+    api.CreateDevice("21", false);
+    api.GetBridgePortName("COM21"); // Leave both sides for the service restart phase.
 }
 
-void ProbeSecondProcess(int expectedExit)
+async Task<long> TestBridgeAsync(string bridgeName)
 {
+    using var port = new SerialPort(bridgeName, 300) { ReadTimeout = 5000, WriteTimeout = 5000 };
+    var received = new byte[AppPayload().Length];
+    var count = 0;
+    var dataReceived = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    port.DataReceived += (_, _) =>
+    {
+        try
+        {
+            while (count < received.Length && port.BytesToRead != 0)
+                count += port.Read(received, count, Math.Min(port.BytesToRead, received.Length - count));
+            if (count == received.Length) dataReceived.TrySetResult(received);
+        }
+        catch (Exception e) { dataReceived.TrySetException(e); }
+    };
+    port.Open();
+
     using var current = Process.GetCurrentProcess();
-    using var peer = Process.Start(new ProcessStartInfo(current.MainModule!.FileName!, "probe-second-open")
+    using var peer = Process.Start(new ProcessStartInfo(current.MainModule!.FileName!, "bridge-peer")
     {
         UseShellExecute = false,
         RedirectStandardOutput = true,
         CreateNoWindow = true
     }) ?? throw new IOException("Could not launch the second COM client.");
-    if (!peer.WaitForExit(15000))
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    var exited = RuntimeCompatibility.WaitForExitAsync(peer, timeout.Token);
+    var output = peer.StandardOutput.ReadToEndAsync();
+    try
     {
-        peer.Kill();
-        throw new TimeoutException("The second COM client did not exit.");
+        if (await Task.WhenAny(dataReceived.Task, exited).ConfigureAwait(false) != dataReceived.Task)
+            throw new IOException("The bridge did not receive the second process's bytes. " + (output.IsCompleted ? await output : ""));
+        if (!(await dataReceived.Task.ConfigureAwait(false)).SequenceEqual(AppPayload()))
+            throw new IOException("DataReceived delivered incorrect data to the bridge.");
+        var reply = BridgePayload();
+        port.Write(reply, 0, reply.Length);
+        await exited.ConfigureAwait(false);
+        var message = (await output.ConfigureAwait(false)).TrimEnd();
+        Write(message);
+        if (peer.ExitCode != 0) throw new IOException($"The COM21 process failed with exit {peer.ExitCode}.");
+        var timing = System.Text.RegularExpressions.Regex.Match(message, @"exchanged bytes in ([0-9]+) ms");
+        return long.Parse(timing.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
-    Write(peer.StandardOutput.ReadToEnd().TrimEnd());
-    if (peer.ExitCode != expectedExit) throw new IOException($"Unexpected result from the second COM client (exit {peer.ExitCode}).");
+    finally { if (!peer.HasExited) peer.Kill(); }
 }
+
+static byte[] AppPayload() => Enumerable.Range(0, 30).Select(n => (byte)(n * 7)).ToArray();
+static byte[] BridgePayload() => Enumerable.Range(0, 30).Select(n => (byte)(255 - n * 5)).ToArray();
 
 void Check(CommandResult result)
 {

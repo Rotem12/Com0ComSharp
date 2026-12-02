@@ -50,6 +50,8 @@ public sealed class Com0ComClient
         cancellationToken.ThrowIfCancellationRequested();
         if (plan.Length == 0) return new([], 0);
         if (Package.IsUsb) return await ExecuteUsbBatchAsync(plan, cancellationToken).ConfigureAwait(false);
+        if (plan.Any(c => c.Operation == Com0ComOperation.GetBridgePortName))
+            throw new NotSupportedException("Bridge ports require the bundled signed driver and broker.");
         ValidatePackagePolicy(Package, plan, Options.AllowLegacyDriver);
         if (Options.ElevationHelperPath is not null && Options.Elevation == ElevationMode.Prompt)
             return await ElevationBroker.RunAsync(Package, plan, Options, cancellationToken).ConfigureAwait(false);
@@ -82,6 +84,7 @@ public sealed class Com0ComClient
                     Com0ComOperation.InstallDriver => await api.InstallDriverAsync(cancellationToken).ConfigureAwait(false),
                     Com0ComOperation.UninstallDriver => await api.UninstallDriverAsync(cancellationToken).ConfigureAwait(false),
                     Com0ComOperation.CreateNamedConnector or Com0ComOperation.CreateNamedPair or Com0ComOperation.ChangePort or Com0ComOperation.RemovePair
+                        or Com0ComOperation.GetBridgePortName
                         => await api.ExecuteManagedAsync(command, cancellationToken).ConfigureAwait(false),
                     Com0ComOperation.List => new(command.Operation, 0, string.Join(Environment.NewLine, GetPairs().Select(p => $"{p.Index}: {p.A?.EffectiveName} {p.B?.EffectiveName}".TrimEnd())), FailureKind.None),
                     _ => new(command.Operation, -1, "Use named port creation, removal, listing or baud emulation with the signed driver.", FailureKind.ProcessFailed)

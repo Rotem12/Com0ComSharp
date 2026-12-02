@@ -66,7 +66,9 @@ internal sealed class ManagementBrokerClient : IManagementBroker
             if (!status.Running || (status.ServiceType & 0x10) == 0 || status.ProcessId != serverPid)
                 return Failed("Rejected the pipe server: its PID does not match the running Com0ComSharp Windows service.", FailureKind.HelperFailed);
 
-            var request = new ManagementBrokerRequest(package.Fingerprint().ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase), command, stopAll, options.AllowLegacyDriver, ping);
+            var version = package.IsUsb ? ManagementBrokerProtocol.UsbVersion : ManagementBrokerProtocol.Version;
+            var request = new ManagementBrokerRequest(package.Fingerprint().ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase), command, stopAll, options.AllowLegacyDriver, ping)
+                { ProtocolVersion = version };
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true);
             using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, true);
             await RuntimeCompatibility.WaitAsync(WriteRequestAsync(writer, request), deadline.Token).ConfigureAwait(false);
@@ -77,7 +79,7 @@ internal sealed class ManagementBrokerClient : IManagementBroker
             if (result.Output is null || !Enum.IsDefined(typeof(FailureKind), result.Failure))
                 return Failed("The management service returned an invalid result.", FailureKind.HelperFailed);
             if (ping && (result.Success || result.Failure == FailureKind.ElevationRequired)
-                && result.BrokerProtocolVersion != ManagementBrokerProtocol.Version)
+                && result.BrokerProtocolVersion != version)
                 return Failed("The installed broker needs a one-time update from the matching application helpers.", FailureKind.NotInstalled);
             if (result.Success && result.Operation != operation)
                 return Failed("The management service returned a result for a different operation.", FailureKind.HelperFailed);

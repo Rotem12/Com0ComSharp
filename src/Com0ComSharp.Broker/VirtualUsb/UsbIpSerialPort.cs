@@ -19,13 +19,18 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
     private readonly Task server;
     private volatile bool dtr;
     private volatile bool connected;
+    private volatile UsbIpSerialPort? peer;
     private byte[]? remaining;
     private int remainingOffset;
 
     internal string Serial { get; }
     internal string BusId { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
     internal int TcpPort { get; }
-    internal UsbIpSerialPort? Peer { get; set; }
+    internal UsbIpSerialPort? Peer
+    {
+        get => peer;
+        set { peer = value; SignalModemChanged(); }
+    }
     internal volatile bool EmulateBaudRate;
     internal bool Connected => connected;
     internal int HubPort { get; set; }
@@ -117,9 +122,12 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
     {
         if (dtr == value) return;
         dtr = value;
-        var peer = Peer;
-        if (peer is null) return;
-        try { peer.modemChanged.Release(); }
+        Peer?.SignalModemChanged();
+    }
+
+    private void SignalModemChanged()
+    {
+        try { modemChanged.Release(); }
         catch (Exception e) when (e is SemaphoreFullException or ObjectDisposedException) { }
     }
 
