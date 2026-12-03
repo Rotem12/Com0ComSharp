@@ -10,7 +10,7 @@ internal sealed record ManagementBrokerRequest(Dictionary<string, string> Packag
 internal static class ManagementBrokerProtocol
 {
     internal const int Version = 7; // Native hidden mode and named port readiness checks.
-    internal const int UsbVersion = 8; // Connector bridge endpoints.
+    internal const int UsbVersion = 9; // Private bridge names and independent USB port pools.
 
     internal static async Task<CommandResult> ProcessAsync(DriverPackage package, string json,
         Func<Com0ComCommand, bool, CancellationToken, Task<CommandResult>> execute,
@@ -27,7 +27,7 @@ internal static class ManagementBrokerProtocol
             return (driverStaged()
                 ? checkController?.Invoke() ?? new CommandResult(Com0ComOperation.InstallDriver, 0, "The driver package and management service are installed.", FailureKind.None)
                 : new CommandResult(Com0ComOperation.InstallDriver, 2, "The driver package is absent from Windows DriverStore.", FailureKind.NotInstalled))
-                with { BrokerProtocolVersion = package.IsUsb && request.ProtocolVersion >= UsbVersion ? UsbVersion : Version };
+                with { BrokerProtocolVersion = package.IsUsb ? Math.Min(UsbVersion, Math.Max(Version, request.ProtocolVersion ?? Version)) : Version };
         if (request.StopAll)
         {
             foreach (var pair in getPairs())

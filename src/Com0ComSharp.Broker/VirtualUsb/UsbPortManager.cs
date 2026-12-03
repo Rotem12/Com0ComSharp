@@ -8,6 +8,9 @@ namespace Com0ComSharp.VirtualUsb;
 // has its own transport, so enumeration and IPC do not block existing traffic.
 internal sealed class UsbPortManager : IAsyncDisposable
 {
+    // The signed controller provides 30 slots on each USB bus. Public ports
+    // use the USB 2 bus and a connector's bridge uses the USB 3 bus.
+    private const int PublicPortLimit = 30;
     private readonly List<UsbDeviceRecord> devices = UsbPortStore.Load();
     private readonly Dictionary<string, UsbIpSerialPort> attached = new(StringComparer.Ordinal);
 
@@ -36,7 +39,13 @@ internal sealed class UsbPortManager : IAsyncDisposable
             if (device.Bridge is not { } bridge) continue;
             try
             {
-                if (device.BridgeReady) await AttachBridgeAsync(device, bridge, stop).ConfigureAwait(false);
+                if (device.BridgeReady && bridge.NameClaimed)
+                {
+                    // Before private names, the bridge reserved a numbered COM port.
+                    await RemoveBridgeAsync(device, bridge).ConfigureAwait(false);
+                    await CreateBridgeAsync(device, stop).ConfigureAwait(false);
+                }
+                else if (device.BridgeReady) await AttachBridgeAsync(device, bridge, stop).ConfigureAwait(false);
                 else await RemoveBridgeAsync(device, bridge).ConfigureAwait(false);
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -90,13 +99,14 @@ internal sealed class UsbPortManager : IAsyncDisposable
         var a = MakePort(command.PortA!);
         var b = command.Operation == Com0ComOperation.CreateNamedPair ? MakePort(command.PortB!) : null;
         var requested = b is null ? new[] { a } : new[] { a, b };
-        CheckCapacity(requested.Length);
+        if (devices.Sum(d => d.B is null ? 1 : 2) + requested.Length > PublicPortLimit)
+            throw new IOException($"The virtual USB controller supports up to {PublicPortLimit} public COM ports.");
         var unavailable = UnavailableNames();
         foreach (var port in requested)
             if (unavailable.Contains(port.Name) || WindowsDiagnostics.GetDosDeviceTarget(port.Name) is not null)
                 throw new SerialSetupException($"{port.Name} is already in use or reserved.", FailureKind.PortNameInUse);
 
-        var index = Enumerable.Range(0, 30).First(i => devices.All(d => d.Index != i));
+        var index = Enumerable.Range(0, PublicPortLimit).First(i => devices.All(d => d.Index != i));
         var device = new UsbDeviceRecord(index, a, b);
         devices.Add(device);
         try
@@ -132,25 +142,24 @@ internal sealed class UsbPortManager : IAsyncDisposable
             throw new IOException($"The connector for {name} is offline.");
         if (device.Bridge is { } existing)
         {
-            if (device.BridgeReady && attached.TryGetValue(existing.Serial, out var endpoint) && endpoint.Connected)
+            if (device.BridgeReady && !existing.NameClaimed && attached.TryGetValue(existing.Serial, out var endpoint) && endpoint.Connected)
             {
                 UsbWindowsDevices.HideBridgePort(existing.Serial, existing.Name);
                 return existing.Name;
             }
             await RemoveBridgeAsync(device, existing).ConfigureAwait(false);
         }
+        return await CreateBridgeAsync(device, stop).ConfigureAwait(false);
+    }
 
-        CheckCapacity(1);
-        var unavailable = UnavailableNames();
-        var bridgeName = Enumerable.Range(1, 4096).Select(n => "COM" + n.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            .FirstOrDefault(candidate => !unavailable.Contains(candidate) && WindowsDiagnostics.GetDosDeviceTarget(candidate) is null)
-            ?? throw new IOException("No Windows COM name is available for the bridge port.");
-        var bridge = MakePort(new PortSettings(portName: bridgeName, emulateBaudRate: device.A.EmulateBaudRate));
+    private async Task<string> CreateBridgeAsync(UsbDeviceRecord device, CancellationToken stop)
+    {
+        var identity = Guid.NewGuid().ToString("N");
+        var bridge = new UsbPortRecord("C0C" + identity, "COMC0C" + identity[..16].ToUpperInvariant(), device.A.EmulateBaudRate);
         device.Bridge = bridge;
         try
         {
             UsbPortStore.Save(devices);
-            ClaimName(bridge);
             await AttachBridgeAsync(device, bridge, stop).ConfigureAwait(false);
             device.BridgeReady = true;
             UsbPortStore.Save(devices);
@@ -165,12 +174,6 @@ internal sealed class UsbPortManager : IAsyncDisposable
             }
             throw;
         }
-    }
-
-    private void CheckCapacity(int requested)
-    {
-        if (devices.Sum(d => d.Endpoints.Count()) + requested > 30)
-            throw new IOException("The virtual USB controller supports up to 30 ports.");
     }
 
     private HashSet<string> UnavailableNames() => WindowsDiagnostics.GetUnavailableComPortNames()
@@ -205,17 +208,17 @@ internal sealed class UsbPortManager : IAsyncDisposable
 
     private async Task AttachBridgeAsync(UsbDeviceRecord device, UsbPortRecord bridge, CancellationToken stop)
     {
-        var endpoint = await AttachPortAsync(bridge, stop).ConfigureAwait(false);
+        var endpoint = await AttachPortAsync(bridge, stop, superSpeed: true).ConfigureAwait(false);
         UsbWindowsDevices.HideBridgePort(bridge.Serial, bridge.Name);
         var publicPort = attached[device.A.Serial];
         endpoint.Peer = publicPort;
         publicPort.Peer = endpoint;
     }
 
-    private async Task<UsbIpSerialPort> AttachPortAsync(UsbPortRecord record, CancellationToken stop)
+    private async Task<UsbIpSerialPort> AttachPortAsync(UsbPortRecord record, CancellationToken stop, bool superSpeed = false)
     {
         stop.ThrowIfCancellationRequested();
-        var port = new UsbIpSerialPort(record.Serial, record.EmulateBaudRate);
+        var port = new UsbIpSerialPort(record.Serial, record.EmulateBaudRate, superSpeed);
         attached.Add(record.Serial, port);
         port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
         var enumerated = await WaitForPortAsync(record, p => p?.Started == true, stop).ConfigureAwait(false);

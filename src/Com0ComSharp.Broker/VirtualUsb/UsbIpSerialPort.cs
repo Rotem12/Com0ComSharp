@@ -24,6 +24,7 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
     private int remainingOffset;
 
     internal string Serial { get; }
+    internal bool SuperSpeed { get; }
     internal string BusId { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
     internal int TcpPort { get; }
     internal UsbIpSerialPort? Peer
@@ -35,9 +36,10 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
     internal bool Connected => connected;
     internal int HubPort { get; set; }
 
-    internal UsbIpSerialPort(string serial, bool emulateBaudRate)
+    internal UsbIpSerialPort(string serial, bool emulateBaudRate, bool superSpeed)
     {
         Serial = serial;
+        SuperSpeed = superSpeed;
         EmulateBaudRate = emulateBaudRate;
         listener.ExclusiveAddressUse = true;
         listener.Start(2);
@@ -100,7 +102,7 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
             FixedString(BusId, 32).CopyTo(reply, 264);
             Write(reply, 296, 1); // bus number
             Write(reply, 300, 1); // device number (one device per listener)
-            Write(reply, 304, 2); // USB full speed
+            Write(reply, 304, SuperSpeed ? 5u : 2u); // USB/IP SuperSpeed or full speed.
             BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(308), CdcSerial.VendorId);
             BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(310), CdcSerial.ProductId);
             BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(312), CdcSerial.Revision);
@@ -178,7 +180,7 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
         private const int HeaderSize = 48;
         private const int MaxTransfer = 256 * 1024;
         private const int Stalled = -32, Cancelled = -104, Busy = -16;
-        private readonly CdcSerial cdc = new(port.Serial);
+        private readonly CdcSerial cdc = new(port.Serial, port.SuperSpeed);
         private readonly object gate = new();
         private readonly Dictionary<uint, CancellationTokenSource> pending = [];
         private readonly Channel<Transfer> tx = Channel.CreateBounded<Transfer>(8);

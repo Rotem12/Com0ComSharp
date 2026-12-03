@@ -277,8 +277,8 @@ internal static class UsbWindowsDevices
         if (port?.Started != true || !string.Equals(port.Name, name, StringComparison.OrdinalIgnoreCase) || target is null)
             throw new IOException("Windows did not finish registering the bridge port.");
 
-        // SerialPort.GetPortNames reads this inventory. Keep the DOS link and
-        // COM reservation so a SerialPort given the bridge name can still open it.
+        // SerialPort.GetPortNames reads this inventory. Keep the DOS link so
+        // a SerialPort given the private name can still open it.
         using var inventory = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM", writable: true)
             ?? throw new IOException("Windows did not publish the serial port inventory.");
         var value = inventory.GetValue(target) as string;
