@@ -6,7 +6,7 @@ using Com0ComSharp;
 // Run on a disposable Windows VM with COM21 and COM22 free. The two client
 // phases have no helper path and must run as a standard local user.
 if (args.Length < 1) throw new ArgumentException("A smoke test phase is required.");
-using var log = args.Length == 2 ? new StreamWriter(args[1]) { AutoFlush = true } : null;
+using var log = args.Length >= 2 ? new StreamWriter(args[1]) { AutoFlush = true } : null;
 try
 {
     var api = new Com0ComApi();
@@ -35,6 +35,9 @@ try
         case "test" when !admin:
             await TestPortsAsync(api);
             break;
+        case "many" when !admin:
+            TestManyConnectors(api);
+            break;
         case "bridge-peer" when !admin:
             if (!SerialPort.GetPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase))
                 throw new IOException("COM21 disappeared from enumeration.");
@@ -61,7 +64,18 @@ try
             break;
         case "upgraded" when !admin:
             if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The upgraded broker lost the existing connector.");
-            await TestBridgeAsync(api.GetBridgePortName("COM21")).ConfigureAwait(false);
+            var bridge = api.GetBridgePortName("COM21");
+            AssertPrivateBridgeName(api, bridge);
+            if (args.Length == 3)
+            {
+                var oldName = args[2];
+                if (WindowsDiagnostics.GetReservedComPortNames().Contains(oldName, StringComparer.OrdinalIgnoreCase))
+                    throw new IOException($"The old bridge still reserves {oldName} after upgrading.");
+                var newPublicId = api.CreateDevice(oldName);
+                using (var port = Open(oldName)) Write($"Reused the previous bridge number {oldName} as a public COM port.");
+                Check(api.DestroyDevice(newPublicId));
+            }
+            await TestBridgeAsync(bridge).ConfigureAwait(false);
             Write("The connector from the previous release now supports the bridge.");
             Check(api.Stop());
             break;
@@ -96,6 +110,7 @@ async Task TestPortsAsync(Com0ComApi api)
         if (info.A?.EffectiveName != a || info.B is not null || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
             throw new InvalidOperationException("Expected one visible COM21 and no peer port.");
         var bridge = api.GetBridgePortName("21");
+        AssertPrivateBridgeName(api, bridge);
         if (bridge == a || bridge != api.GetBridgePortName(a) || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
             throw new InvalidOperationException("Expected a stable, undiscoverable bridge port behind COM21.");
         var bridgeTime = await TestBridgeAsync(bridge).ConfigureAwait(false);
@@ -130,6 +145,102 @@ async Task TestPortsAsync(Com0ComApi api)
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
     api.CreateDevice("21", false);
     api.GetBridgePortName("COM21"); // Leave both sides for the service restart phase.
+}
+
+void TestManyConnectors(Com0ComApi api)
+{
+    const int count = 30;
+    var originallyVisible = SerialPort.GetPortNames();
+    var originallyReserved = WindowsDiagnostics.GetReservedComPortNames();
+    var unavailable = WindowsDiagnostics.GetUnavailableComPortNames().ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var numbers = Enumerable.Range(1, 4096).Where(n => !unavailable.Contains(ComName(n))).Take(count).ToArray();
+    if (numbers.Length != count || !numbers.Contains(29) || !numbers.Contains(11))
+        throw new InvalidOperationException("Use a test machine with COM11, COM29 and 28 other COM numbers available.");
+    var ports = new List<(int Number, SerialPort Bridge, SerialPort Public)>();
+    var bridgeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var publicNames = numbers.Select(ComName).ToArray();
+    try
+    {
+        // Only provision the public sides below COM11 first. In v0.9.1,
+        // opening the COM29 bridge next would take COM11 for itself.
+        foreach (var number in numbers.Where(n => n < 11)) Create(number);
+        Create(29);
+        OpenBoth(29);
+        Create(11);
+        OpenBoth(11);
+        Write("Created and opened COM11 while COM29 and its bridge were already open.");
+
+        foreach (var number in numbers.Where(n => n < 11)) OpenBoth(number);
+        foreach (var number in numbers.Where(n => n > 11 && n != 29))
+        {
+            Create(number);
+            OpenBoth(number);
+        }
+        AssertNames(originallyVisible.Concat(publicNames), SerialPort.GetPortNames(), "Unexpected visible COM ports at capacity.");
+        AssertNames(originallyReserved.Concat(publicNames), WindowsDiagnostics.GetReservedComPortNames(), "Bridge ports reserved numbered COM ports.");
+
+        // Send each connector a different sequence while all 60 handles are
+        // held open, then verify that every byte reached its own peer.
+        foreach (var port in ports) Send(port.Public, Payload(port.Number, 0x55));
+        foreach (var port in ports)
+        {
+            Receive(port.Bridge, Payload(port.Number, 0x55));
+            Send(port.Bridge, Payload(port.Number, 0xaa));
+        }
+        foreach (var port in ports) Receive(port.Public, Payload(port.Number, 0xaa));
+        Write($"Verified simultaneous bidirectional transfers on {ports.Count} connectors with {ports.Count * 2} open serial handles.");
+        Write($"Public ports tested: {string.Join(", ", publicNames)}.");
+    }
+    finally
+    {
+        foreach (var port in ports)
+        {
+            port.Public.Dispose();
+            port.Bridge.Dispose();
+        }
+        Check(api.Stop());
+    }
+    AssertNames(originallyVisible, SerialPort.GetPortNames(), "Public ports remain after cleanup.");
+    AssertNames(originallyReserved, WindowsDiagnostics.GetReservedComPortNames(), "COM reservations changed after cleanup.");
+    if (bridgeNames.Any(name => WindowsDiagnostics.GetDosDeviceTarget(name) is not null))
+        throw new IOException("A private bridge name remains after cleanup.");
+
+    void Create(int number) => api.CreateDevice(number, emulateBaudRate: number % 2 == 1);
+
+    void OpenBoth(int number)
+    {
+        var name = ComName(number);
+        var bridgeName = api.GetBridgePortName(name);
+        AssertPrivateBridgeName(api, bridgeName);
+        if (!bridgeNames.Add(bridgeName)) throw new IOException("Two connectors share a bridge name.");
+        var bridge = Open(bridgeName, 9600);
+        try { ports.Add((number, bridge, Open(name, 9600))); }
+        catch { bridge.Dispose(); throw; }
+    }
+
+    static string ComName(int number) => "COM" + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    static byte[] Payload(int number, byte direction) => [(byte)number, (byte)(number >> 8), direction];
+    static void Send(SerialPort port, byte[] bytes) => port.Write(bytes, 0, bytes.Length);
+    static void Receive(SerialPort port, byte[] expected)
+    {
+        var actual = new byte[expected.Length];
+        for (var offset = 0; offset < expected.Length;) offset += port.Read(actual, offset, actual.Length - offset);
+        if (!actual.SequenceEqual(expected)) throw new IOException($"Data reached the wrong port ({port.PortName}).");
+    }
+
+    static void AssertNames(IEnumerable<string> expected, IEnumerable<string> actual, string error)
+    {
+        if (!new HashSet<string>(expected, StringComparer.OrdinalIgnoreCase).SetEquals(actual)) throw new IOException(error);
+    }
+}
+
+static void AssertPrivateBridgeName(Com0ComApi api, string bridgeName)
+{
+    if (!bridgeName.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || !uint.TryParse(bridgeName.Substring(3), out var number) || number <= 4096)
+        throw new IOException($"Bridge returned a name in the public COM port range ({bridgeName}).");
+    try { api.CreateDevice(bridgeName); }
+    catch (ArgumentException) { return; }
+    throw new IOException("CreateDevice accepted a private bridge name.");
 }
 
 async Task<long> TestBridgeAsync(string bridgeName)
@@ -195,9 +306,9 @@ static void AssertAbsent(string name)
     if (SerialPort.GetPortNames().Contains(name, StringComparer.OrdinalIgnoreCase)) throw new IOException(name + " is still present.");
 }
 
-static SerialPort Open(string name)
+static SerialPort Open(string name, int baudRate = 300)
 {
-    var port = new SerialPort(name, 300) { ReadTimeout = 5000, WriteTimeout = 5000 };
+    var port = new SerialPort(name, baudRate) { ReadTimeout = 5000, WriteTimeout = 5000 };
     try { port.Open(); return port; }
     catch { port.Dispose(); throw; }
 }

@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
 using Com0ComSharp;
 
 namespace Com0ComSharp.VirtualUsb;
@@ -154,8 +156,16 @@ internal sealed class UsbPortManager : IAsyncDisposable
 
     private async Task<string> CreateBridgeAsync(UsbDeviceRecord device, CancellationToken stop)
     {
-        var identity = Guid.NewGuid().ToString("N");
-        var bridge = new UsbPortRecord("C0C" + identity, "COMC0C" + identity[..16].ToUpperInvariant(), device.A.EmulateBaudRate);
+        // SerialPort.Open requires a numeric suffix. These DOS device aliases
+        // are outside the COM name arbiter's range and need no COMDB claim.
+        var unavailable = UnavailableNames();
+        string name;
+        do
+        {
+            name = "COM" + RandomNumberGenerator.GetInt32(500_000_000, 1_000_000_000).ToString(CultureInfo.InvariantCulture);
+        }
+        while (unavailable.Contains(name) || WindowsDiagnostics.GetDosDeviceTarget(name) is not null);
+        var bridge = new UsbPortRecord("C0C" + Guid.NewGuid().ToString("N"), name, device.A.EmulateBaudRate);
         device.Bridge = bridge;
         try
         {

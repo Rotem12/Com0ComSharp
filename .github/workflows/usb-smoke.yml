@@ -47,10 +47,12 @@ jobs:
           $account = New-LocalUser -Name $accountName -Password $password
           $credential = [pscredential]::new("$env:COMPUTERNAME\$accountName", $password)
           $installer = Join-Path $modern 'Com0ComSharp.UsbSmoke.exe'
-          function Invoke-StandardUserTest($runtime, $phase) {
+          function Invoke-StandardUserTest($runtime, $phase, $detail) {
             $logFile = Join-Path $logs "$(Split-Path $runtime -Leaf)-$phase.txt"
             $app = Join-Path $runtime 'Com0ComSharp.UsbSmoke.exe'
-            $result = Start-Process -FilePath $app -ArgumentList $phase, $logFile -Credential $credential -WorkingDirectory $runtime -LoadUserProfile -WindowStyle Hidden -Wait -PassThru
+            $arguments = @($phase, $logFile)
+            if ($detail) { $arguments += $detail }
+            $result = Start-Process -FilePath $app -ArgumentList $arguments -Credential $credential -WorkingDirectory $runtime -LoadUserProfile -WindowStyle Hidden -Wait -PassThru
             if (Test-Path $logFile) { Get-Content $logFile }
             if ($result.ExitCode -ne 0 -or !(Test-Path $logFile)) { throw "$phase failed with exit $($result.ExitCode)." }
           }
@@ -70,6 +72,7 @@ jobs:
               Invoke-StandardUserTest $runtime test
               Restart-Service Com0ComSharpUsbBroker
               Invoke-StandardUserTest $runtime restored
+              Invoke-StandardUserTest $runtime many
             }
             & $installer uninstall
             if ($LASTEXITCODE) { throw 'Driver removal before the first-use test failed.' }
@@ -92,8 +95,14 @@ jobs:
               $newTool = Join-Path $modern 'Com0ComSharp.Tool.exe'
               & $oldTool install-driver --require-admin
               if ($LASTEXITCODE) { throw 'Previous driver installation failed.' }
-              & $oldTool create --a COM21 --require-admin
-              if ($LASTEXITCODE) { throw 'Previous connector creation failed.' }
+              $oldClient = Join-Path $testRoot 'previous-client'
+              dotnet publish "$previous/samples/Com0ComSharp.UsbSmoke" -c Release -f net48 -o $oldClient
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              Copy-Item "$old/UsbDriver" $oldClient -Recurse
+              Invoke-StandardUserTest $oldClient test
+              $oldRecord = (Get-Content "$env:ProgramFiles/Com0ComSharpUsb/ports.json" -Raw | ConvertFrom-Json) | Where-Object { $_.A.Name -eq 'COM21' }
+              $oldName = $oldRecord.Bridge.Name
+              if ($oldName -notmatch '^COM[0-9]{1,4}$') { $oldName = $null }
               $previousController = (Get-PnpDevice -PresentOnly -Class USB | Where-Object InstanceId -like 'ROOT\COM0COMSHARPUSB\*').InstanceId
               & $newTool install-driver --require-admin
               if ($LASTEXITCODE) { throw 'Broker upgrade failed.' }
@@ -101,7 +110,7 @@ jobs:
               if (!$previousController -or $currentController -ne $previousController) { throw 'The broker upgrade replaced the controller.' }
               $compatibility = & $oldTool diagnose | ConvertFrom-Json
               if ($LASTEXITCODE -or !$compatibility.Readiness.Success) { throw 'The previous client could not use the upgraded broker.' }
-              Invoke-StandardUserTest $framework upgraded
+              Invoke-StandardUserTest $framework upgraded $oldName
               & $installer uninstall
               if ($LASTEXITCODE) { throw 'Driver removal after upgrade failed.' }
             }

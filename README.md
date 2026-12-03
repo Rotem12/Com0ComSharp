@@ -14,7 +14,7 @@ var bridgePort = new SerialPort(api.GetBridgePortName("COM21"), 9600);
 bridgePort.Open();
 ```
 
-The other app opens `COM21` with `SerialPort`. The bridge can use its existing `DataReceived` handler on `bridgePort`.
+The other app opens `COM21` with `SerialPort`. The bridge can use its existing `DataReceived` handler on `bridgePort`. Bridge names are outside the public `COM1`–`COM4096` range.
 
 First use installs the driver and auto-start service with one Windows administrator prompt. Create, destroy, and `Stop()` calls run as a standard user after setup. `InstallDriver()` lets you run setup explicitly.
 
