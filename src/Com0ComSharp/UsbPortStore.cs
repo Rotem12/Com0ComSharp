@@ -66,14 +66,14 @@ internal static class UsbPortStore
 
     internal static IReadOnlyList<VirtualPortPair> GetPairs() => Load().Where(d => d.Active).Select(d => d.ToPair()).ToArray();
 
-    internal static bool RemoveDeviceRecords(UsbDeviceRecord device)
+    internal static bool RemovePortRecords(IEnumerable<UsbPortRecord> ports)
     {
-        foreach (var port in device.Endpoints)
+        foreach (var port in ports)
             if (RemovePortRecord(port)) return true;
         return false;
     }
 
-    internal static bool RemovePortRecord(UsbPortRecord port)
+    private static bool RemovePortRecord(UsbPortRecord port)
     {
         if (UsbWindowsDevices.RemovePortRecords(port.Serial, port.InstanceId)) return true;
         if (port.OriginalName is not null) UsbWindowsDevices.ReleaseName(port.OriginalName);

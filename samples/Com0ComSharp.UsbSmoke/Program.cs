@@ -62,6 +62,10 @@ try
             Write("Both processes reopened the connector after restarting the broker service.");
             Check(api.Stop());
             AssertAbsent("COM21");
+            if (WindowsDiagnostics.GetUnavailableComPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase)
+                || UsbWindowsDevices.GetPortRecordsUsingName("COM21").Any()
+                || WindowsDiagnostics.GetDosDeviceTarget(savedBridge) is not null)
+                throw new IOException("The restored quiet port or its bridge still has a Windows COM mapping or reservation.");
             break;
         case "upgraded" when !admin:
             if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The upgraded broker lost the existing connector.");
@@ -223,7 +227,17 @@ void TestManyConnectors(Com0ComApi api)
     if (bridgeNames.Any(name => WindowsDiagnostics.GetDosDeviceTarget(name) is not null))
         throw new IOException("A private bridge name remains after cleanup.");
 
-    void Create(int number) => api.CreateDevice(number, emulateBaudRate: number % 2 == 1);
+    void Create(int number)
+    {
+        try { api.CreateDevice(number, emulateBaudRate: number % 2 == 1); }
+        catch (Com0ComException e) when (e.Result.Failure == FailureKind.PortNameInUse)
+        {
+            var name = ComName(number);
+            var records = string.Join(", ", UsbWindowsDevices.GetPortRecordsUsingName(name));
+            Write($"{name} reserved={WindowsDiagnostics.GetReservedComPortNames().Contains(name)}, target={WindowsDiagnostics.GetDosDeviceTarget(name)}, device records={records}");
+            throw;
+        }
+    }
 
     void OpenBoth(int number)
     {

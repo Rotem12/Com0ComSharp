@@ -154,7 +154,7 @@ internal static class ManagementBrokerInstaller
             {
                 record.Active = false;
                 UsbPortStore.Save(records);
-                if (UsbPortStore.RemoveDeviceRecords(record)) return RestartRequired();
+                if (UsbPortStore.RemovePortRecords(record.Endpoints)) return RestartRequired();
                 records.Remove(record);
                 UsbPortStore.Save(records);
             }

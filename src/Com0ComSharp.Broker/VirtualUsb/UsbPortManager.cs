@@ -34,7 +34,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                await DisconnectAsync(device).ConfigureAwait(false);
+                await DisconnectAsync(device.Endpoints).ConfigureAwait(false);
                 Trace.WriteLine($"COM device {device.Index} could not be restored: {e.Message}");
                 continue;
             }
@@ -52,7 +52,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                await DisconnectPortAsync(bridge).ConfigureAwait(false);
+                await DisconnectAsync([bridge]).ConfigureAwait(false);
                 Trace.WriteLine($"The bridge for {device.A.Name} could not be restored: {e.Message}");
             }
         }
@@ -280,43 +280,45 @@ internal sealed class UsbPortManager : IAsyncDisposable
     {
         device.Active = false;
         UsbPortStore.Save(devices);
-        await DisconnectAsync(device).ConfigureAwait(false);
-        if (UsbPortStore.RemoveDeviceRecords(device)) return true;
+        if (await DisconnectAsync(device.Endpoints, removeRecords: true).ConfigureAwait(false)) return true;
         devices.Remove(device);
         UsbPortStore.Save(devices);
         return false;
-    }
-
-    private async Task DisconnectAsync(UsbDeviceRecord device)
-    {
-        foreach (var record in device.Endpoints) await DisconnectPortAsync(record).ConfigureAwait(false);
     }
 
     private async Task RemoveBridgeAsync(UsbDeviceRecord device, UsbPortRecord record)
     {
         device.BridgeReady = false;
         UsbPortStore.Save(devices);
-        await DisconnectPortAsync(record).ConfigureAwait(false);
-        if (UsbPortStore.RemovePortRecord(record))
+        if (await DisconnectAsync([record], removeRecords: true).ConfigureAwait(false))
             throw new SerialSetupException("Restart Windows to remove the previous bridge port.", FailureKind.RebootRequired);
         device.Bridge = null;
         UsbPortStore.Save(devices);
     }
 
-    private async Task DisconnectPortAsync(UsbPortRecord record)
+    private async Task<bool> DisconnectAsync(IEnumerable<UsbPortRecord> records, bool removeRecords = false)
     {
-        if (!attached.Remove(record.Serial, out var port)) return;
-        if (port.Peer is { } peer) peer.Peer = null;
-        port.Peer = null;
+        var preparations = new List<IDisposable>();
         try
         {
-            if (port.Connected && port.HubPort > 0) UsbWindowsDevices.Detach(port.HubPort);
+            foreach (var record in records)
+            {
+                if (!attached.Remove(record.Serial, out var port)) continue;
+                if (port.QuietDevicePreparation is { } preparation) preparations.Add(preparation);
+                if (port.Peer is { } peer) peer.Peer = null;
+                port.Peer = null;
+                try
+                {
+                    if (port.Connected && port.HubPort > 0) UsbWindowsDevices.Detach(port.HubPort);
+                }
+                catch (Exception e) when (e is Win32Exception or IOException) { Trace.WriteLine(e.Message); }
+                finally { await port.DisposeAsync().ConfigureAwait(false); }
+            }
+            return removeRecords && UsbPortStore.RemovePortRecords(records);
         }
-        catch (Exception e) when (e is Win32Exception or IOException) { Trace.WriteLine(e.Message); }
         finally
         {
-            using var preparation = port.QuietDevicePreparation;
-            await port.DisposeAsync().ConfigureAwait(false);
+            foreach (var preparation in preparations) preparation.Dispose();
         }
     }
 
@@ -343,7 +345,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var device in devices) await DisconnectAsync(device).ConfigureAwait(false);
+        foreach (var device in devices) await DisconnectAsync(device.Endpoints).ConfigureAwait(false);
     }
 
     private sealed class SerialSetupException(string message, FailureKind failure) : IOException(message)

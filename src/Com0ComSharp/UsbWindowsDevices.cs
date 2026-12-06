@@ -367,15 +367,21 @@ internal static class UsbWindowsDevices
     {
         var number = uint.Parse(ComPortNames.Normalize(name).Substring(3), CultureInfo.InvariantCulture);
         if (WindowsDiagnostics.GetDosDeviceTarget(name) is not null) return;
+        if (GetPortRecordsUsingName(name).Any()) return;
+        CheckCode(ComDBOpen(out var database));
+        try { CheckCode(ComDBReleasePort(database, number)); }
+        finally { ComDBClose(database); }
+    }
+
+    internal static IEnumerable<string> GetPortRecordsUsingName(string name)
+    {
         using var devices = DeviceSet.InClass(PortsClass, false);
         foreach (var data in devices.Enumerate())
         {
             using var key = devices.OpenKey(data, false);
-            if (string.Equals(key?.GetValue("PortName") as string, name, StringComparison.OrdinalIgnoreCase)) return;
+            if (string.Equals(key?.GetValue("PortName") as string, name, StringComparison.OrdinalIgnoreCase))
+                yield return devices.InstanceId(data);
         }
-        CheckCode(ComDBOpen(out var database));
-        try { CheckCode(ComDBReleasePort(database, number)); }
-        finally { ComDBClose(database); }
     }
 
     private static void PutUInt32(byte[] bytes, int offset, uint value) => BitConverter.GetBytes(value).CopyTo(bytes, offset);
