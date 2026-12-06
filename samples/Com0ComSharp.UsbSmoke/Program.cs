@@ -57,15 +57,18 @@ try
             Check(api.InstallDriver()); // Wait for restore to finish without setup or elevation.
             var savedBridge = UsbPortStore.Load().Single().Bridge?.Name ?? throw new InvalidOperationException("The broker lost the saved bridge alias.");
             if (api.GetBridgePortName("COM21") != savedBridge) throw new InvalidOperationException("The bridge alias changed across a service restart.");
-            AssertQuietPorts(UsbPortStore.Load().Single().Index);
+            var restoredDevice = UsbPortStore.Load().Single();
+            AssertQuietPorts(restoredDevice.Index);
+            Write($"Restored device records are {string.Join(", ", restoredDevice.Endpoints.Select(p => p.InstanceId))}.");
             await TestBridgeAsync(savedBridge).ConfigureAwait(false);
             Write("Both processes reopened the connector after restarting the broker service.");
             Check(api.Stop());
             AssertAbsent("COM21");
-            if (WindowsDiagnostics.GetUnavailableComPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase)
-                || UsbWindowsDevices.GetPortRecordsUsingName("COM21").Any()
-                || WindowsDiagnostics.GetDosDeviceTarget(savedBridge) is not null)
-                throw new IOException("The restored quiet port or its bridge still has a Windows COM mapping or reservation.");
+            var absentRecords = string.Join(", ", UsbWindowsDevices.GetPortRecordsUsingName("COM21"));
+            var reserved = WindowsDiagnostics.GetUnavailableComPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase);
+            var bridgeTarget = WindowsDiagnostics.GetDosDeviceTarget(savedBridge);
+            if (reserved || absentRecords.Length != 0 || bridgeTarget is not null)
+                throw new IOException($"After cleanup COM21 reserved={reserved}, device records={absentRecords}, bridge target={bridgeTarget}.");
             break;
         case "upgraded" when !admin:
             if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The upgraded broker lost the existing connector.");
@@ -154,6 +157,7 @@ async Task TestPortsAsync(Com0ComApi api)
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
     quiet.CreateDevice("21", false);
     api.GetBridgePortName("COM21"); // Leave both sides for the service restart phase.
+    Write($"Saved device records are {string.Join(", ", UsbPortStore.Load().Single().Endpoints.Select(p => p.InstanceId))}.");
 }
 
 void AssertQuietPorts(int index)
