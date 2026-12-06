@@ -311,8 +311,7 @@ internal static class UsbWindowsDevices
             if (id is null) continue;
             if (!id.StartsWith(VirtualUsbPrefix, StringComparison.OrdinalIgnoreCase)) throw new IOException("Invalid virtual USB device record.");
             if (devices.Open(id) is not DeviceInfo data) continue;
-            Check(DiUninstallDevice(IntPtr.Zero, devices.Handle, ref data, 0, out var reboot));
-            if (reboot) return true;
+            if (UninstallPort(devices, ref data)) return true;
         }
         return false;
     }
@@ -326,8 +325,16 @@ internal static class UsbWindowsDevices
         if (devices.Open(instanceId) is not DeviceInfo data) return false;
         if (data.ClassGuid != PortsClass || CM_Get_DevNode_Status(out _, out _, data.DevInst, 0) != NoSuchDeviceNode)
             throw new IOException("The previous virtual serial port has not detached from Windows.");
-        Check(DiUninstallDevice(IntPtr.Zero, devices.Handle, ref data, 0, out var reboot));
-        return reboot;
+        return UninstallPort(devices, ref data);
+    }
+
+    private static bool UninstallPort(DeviceSet devices, ref DeviceInfo data)
+    {
+        if (DiUninstallDevice(IntPtr.Zero, devices.Handle, ref data, 0, out var reboot)) return reboot;
+        var error = Marshal.GetLastWin32Error();
+        // Completing the USB detach can remove the instance between Open and uninstall.
+        if (unchecked((uint)error) == NoSuchDevice) return false;
+        throw new Win32Exception(error);
     }
 
     private static string UsbDeviceId(string serial)

@@ -5,7 +5,7 @@ namespace Com0ComSharp;
 internal sealed record ManagementBrokerRequest(Dictionary<string, string> PackageHashes, Com0ComCommand? Command, bool StopAll, bool AllowLegacy, bool Ping = false)
 {
     public int? ProtocolVersion { get; init; }
-    public bool SuppressDeviceSounds { get; init; }
+    public bool SuppressDeviceSounds { get; init; } = true;
 }
 
 internal static class ManagementBrokerProtocol

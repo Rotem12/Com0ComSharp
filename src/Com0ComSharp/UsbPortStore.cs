@@ -13,7 +13,7 @@ internal sealed record UsbDeviceRecord(int Index, UsbPortRecord A, UsbPortRecord
 {
     // An incomplete create or remove is cleaned up when the service next starts.
     public bool Active { get; set; }
-    public bool SuppressDeviceSounds { get; set; }
+    public bool SuppressDeviceSounds { get; init; } = true;
     public UsbPortRecord? Bridge { get; set; }
     public bool BridgeReady { get; set; }
     internal IEnumerable<UsbPortRecord> Endpoints

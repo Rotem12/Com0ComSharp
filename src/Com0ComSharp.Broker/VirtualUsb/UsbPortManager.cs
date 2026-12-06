@@ -74,7 +74,6 @@ internal sealed class UsbPortManager : IAsyncDisposable
                 case Com0ComOperation.RemovePair:
                     var device = devices.SingleOrDefault(d => d.Index == command.PairIndex);
                     if (device is null) return new(operation, 0, "The virtual serial device is absent.", FailureKind.None);
-                    SuppressSoundsIfRequested(device, suppressDeviceSounds);
                     return await RemoveAsync(device).ConfigureAwait(false)
                         ? new(operation, 3010, "Restart Windows to complete removal.", FailureKind.None, true)
                         : new(operation, 0, "The virtual serial device was removed.", FailureKind.None);
@@ -82,7 +81,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
                     ChangeBaud(command);
                     return new(operation, 0, "The baud emulation setting was saved.", FailureKind.None);
                 case Com0ComOperation.GetBridgePortName:
-                    var name = await GetBridgePortNameAsync(ComPortNames.Normalize(command.PortA?.PortName), suppressDeviceSounds, stop).ConfigureAwait(false);
+                    var name = await GetBridgePortNameAsync(ComPortNames.Normalize(command.PortA?.PortName), stop).ConfigureAwait(false);
                     return new(operation, 0, $"Bridge port {name} is ready.", FailureKind.None) { BridgePortName = name };
                 default:
                     throw new NotSupportedException("This operation requires the legacy com0com backend.");
@@ -137,13 +136,12 @@ internal sealed class UsbPortManager : IAsyncDisposable
         }
     }
 
-    private async Task<string> GetBridgePortNameAsync(string name, bool suppressDeviceSounds, CancellationToken stop)
+    private async Task<string> GetBridgePortNameAsync(string name, CancellationToken stop)
     {
         var device = devices.SingleOrDefault(d => d.Active && d.B is null && d.A.Name == name)
             ?? throw new ArgumentException($"Create a connector for {name} before requesting its bridge port.");
         if (!attached.TryGetValue(device.A.Serial, out var publicPort) || !publicPort.Connected)
             throw new IOException($"The connector for {name} is offline.");
-        SuppressSoundsIfRequested(device, suppressDeviceSounds);
         if (device.Bridge is { } existing)
         {
             if (device.BridgeReady && !existing.NameClaimed && attached.TryGetValue(existing.Serial, out var endpoint) && endpoint.Connected)
@@ -154,16 +152,6 @@ internal sealed class UsbPortManager : IAsyncDisposable
             await RemoveBridgeAsync(device, existing).ConfigureAwait(false);
         }
         return await CreateBridgeAsync(device, stop).ConfigureAwait(false);
-    }
-
-    private void SuppressSoundsIfRequested(UsbDeviceRecord device, bool suppressDeviceSounds)
-    {
-        if (!suppressDeviceSounds || device.SuppressDeviceSounds) return;
-        foreach (var endpoint in device.Endpoints)
-            if (UsbWindowsDevices.FindPort(endpoint.Serial) is { } port)
-                UsbWindowsDevices.SuppressPortSounds(endpoint.Serial, port.InstanceId);
-        device.SuppressDeviceSounds = true;
-        UsbPortStore.Save(devices);
     }
 
     private async Task<string> CreateBridgeAsync(UsbDeviceRecord device, CancellationToken stop)

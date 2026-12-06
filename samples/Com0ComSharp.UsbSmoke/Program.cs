@@ -75,6 +75,7 @@ try
             if (api.GetDevices().Single().A?.EffectiveName != "COM21") throw new InvalidOperationException("The upgraded broker lost the existing connector.");
             var bridge = api.GetBridgePortName("COM21");
             AssertPrivateBridgeName(api, bridge);
+            AssertQuietPorts(UsbPortStore.Load().Single().Index);
             if (args.Length == 3)
             {
                 var oldName = args[2];
@@ -110,11 +111,11 @@ async Task TestPortsAsync(Com0ComApi api)
     if (!migrated.Client.Package.IsUsb) throw new InvalidOperationException("The old constructor did not find the signed bundle.");
     Check(api.InstallDriver());
     Check(migrated.InstallDriver());
-    var quiet = new Com0ComApi(suppressDeviceSounds: true);
+    var audible = new Com0ComApi(suppressDeviceSounds: false);
     foreach (var emulate in new[] { false, true })
     {
         var clock = Stopwatch.StartNew();
-        var id = quiet.CreateDevice("COM21", emulate);
+        var id = api.CreateDevice("COM21", emulate);
         var created = clock.Elapsed.TotalMilliseconds;
         var info = api.GetDeviceInfo(id);
         if (info.A?.EffectiveName != a || info.B is not null || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
@@ -133,9 +134,9 @@ async Task TestPortsAsync(Com0ComApi api)
         Check(api.DestroyDevice(id));
         AssertAbsent(a);
 
-        var pair = api.CreatePair(a, b, emulate);
+        var pair = audible.CreatePair(a, b, emulate);
         if (UsbPortStore.Load().Single(d => d.Index == pair).Endpoints.Any(p => UsbWindowsDevices.ReadPortSoundSuppression(p.Serial) != (false, false)))
-            throw new InvalidOperationException("The default client muted a serial port.");
+            throw new InvalidOperationException("A serial port was muted with sound suppression disabled.");
         using (var source = Open(a))
         using (var receiver = Open(b))
         {
@@ -156,7 +157,7 @@ async Task TestPortsAsync(Com0ComApi api)
         AssertAbsent(b);
     }
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
-    quiet.CreateDevice("21", false);
+    api.CreateDevice("21", false);
     api.GetBridgePortName("COM21"); // Leave both sides for the service restart phase.
 }
 

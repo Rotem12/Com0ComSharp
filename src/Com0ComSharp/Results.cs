@@ -64,8 +64,8 @@ public sealed record ClientOptions
     public string? ManagementBrokerPath { get; init; }
     /// <summary>Legacy packages need an explicit opt-in. A valid Authenticode signature does not prove Windows acceptance.</summary>
     public bool AllowLegacyDriver { get; init; }
-    /// <summary>Suppresses Windows connection and disconnection sounds for this client's virtual devices on the signed USB backend.</summary>
-    public bool SuppressDeviceSounds { get; init; }
+    /// <summary>Suppresses Windows connection and disconnection sounds for new virtual devices on the signed USB backend. Defaults to true.</summary>
+    public bool SuppressDeviceSounds { get; init; } = true;
 }
 
 public sealed record VirtualPort(string Id, string PortName, IReadOnlyDictionary<string, string> Parameters)

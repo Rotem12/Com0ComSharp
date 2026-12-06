@@ -21,4 +21,4 @@ On a standard account, Windows asks for administrator credentials during setup. 
 
 `DestroyDevice(id)` removes a device. `Stop()` removes all devices. `UninstallDriver()` removes the service and driver with administrator approval.
 
-Use `new Com0ComApi(suppressDeviceSounds: true)` to suppress Windows connect and disconnect sounds for the virtual ports managed by that API instance.
+Virtual port connection and removal sounds are muted by default. Use `new Com0ComApi(suppressDeviceSounds: false)` to enable them for ports you create.

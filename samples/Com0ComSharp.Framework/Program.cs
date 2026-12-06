@@ -54,7 +54,7 @@ internal static class Program
     // A migration example, compiled as C# 7.3 but never run by this read-only sample.
     private static void DeviceLifecycleExample()
     {
-        var api = new Com0ComApi(suppressDeviceSounds: true);
+        var api = new Com0ComApi(suppressDeviceSounds: false);
         int deviceId = api.CreateDevice(21, emulateBaudRate: false);
         using (var bridgePort = new SerialPort(api.GetBridgePortName("COM21"), 9600))
         {
