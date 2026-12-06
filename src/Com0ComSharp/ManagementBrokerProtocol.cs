@@ -5,15 +5,16 @@ namespace Com0ComSharp;
 internal sealed record ManagementBrokerRequest(Dictionary<string, string> PackageHashes, Com0ComCommand? Command, bool StopAll, bool AllowLegacy, bool Ping = false)
 {
     public int? ProtocolVersion { get; init; }
+    public bool SuppressDeviceSounds { get; init; }
 }
 
 internal static class ManagementBrokerProtocol
 {
     internal const int Version = 7; // Native hidden mode and named port readiness checks.
-    internal const int UsbVersion = 9; // Private bridge names and independent USB port pools.
+    internal const int UsbVersion = 10; // Per-device sound suppression.
 
     internal static async Task<CommandResult> ProcessAsync(DriverPackage package, string json,
-        Func<Com0ComCommand, bool, CancellationToken, Task<CommandResult>> execute,
+        Func<Com0ComCommand, ManagementBrokerRequest, CancellationToken, Task<CommandResult>> execute,
         Func<IReadOnlyList<VirtualPortPair>> getPairs, Func<bool> driverStaged, CancellationToken cancellationToken,
         Func<CommandResult>? checkController = null, IReadOnlyDictionary<string, string>? installedHashes = null)
     {
@@ -33,7 +34,7 @@ internal static class ManagementBrokerProtocol
             foreach (var pair in getPairs())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var removed = await execute(Com0ComCommand.RemovePair(pair.Index), request.AllowLegacy, cancellationToken).ConfigureAwait(false);
+                var removed = await execute(Com0ComCommand.RemovePair(pair.Index), request, cancellationToken).ConfigureAwait(false);
                 if (!removed.Success) return removed;
                 if (removed.RebootRequired) return removed with { Failure = FailureKind.RebootRequired, Output = removed.Output + " Restart Windows before removing the remaining ports." };
             }
@@ -44,6 +45,6 @@ internal static class ManagementBrokerProtocol
             && !(package.IsUsb && command.Operation == Com0ComOperation.GetBridgePortName))
             throw new InvalidDataException("The management service accepts only port creation, removal, and configuration.");
         _ = command.ToArguments();
-        return await execute(command, request.AllowLegacy, cancellationToken).ConfigureAwait(false);
+        return await execute(command, request, cancellationToken).ConfigureAwait(false);
     }
 }

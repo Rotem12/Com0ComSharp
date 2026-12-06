@@ -57,6 +57,7 @@ try
             Check(api.InstallDriver()); // Wait for restore to finish without setup or elevation.
             var savedBridge = UsbPortStore.Load().Single().Bridge?.Name ?? throw new InvalidOperationException("The broker lost the saved bridge alias.");
             if (api.GetBridgePortName("COM21") != savedBridge) throw new InvalidOperationException("The bridge alias changed across a service restart.");
+            AssertQuietPorts(UsbPortStore.Load().Single().Index);
             await TestBridgeAsync(savedBridge).ConfigureAwait(false);
             Write("Both processes reopened the connector after restarting the broker service.");
             Check(api.Stop());
@@ -101,15 +102,17 @@ async Task TestPortsAsync(Com0ComApi api)
     if (!migrated.Client.Package.IsUsb) throw new InvalidOperationException("The old constructor did not find the signed bundle.");
     Check(api.InstallDriver());
     Check(migrated.InstallDriver());
+    var quiet = new Com0ComApi(suppressDeviceSounds: true);
     foreach (var emulate in new[] { false, true })
     {
         var clock = Stopwatch.StartNew();
-        var id = api.CreateDevice("COM21", emulate);
+        var id = quiet.CreateDevice("COM21", emulate);
         var created = clock.Elapsed.TotalMilliseconds;
         var info = api.GetDeviceInfo(id);
         if (info.A?.EffectiveName != a || info.B is not null || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
             throw new InvalidOperationException("Expected one visible COM21 and no peer port.");
         var bridge = api.GetBridgePortName("21");
+        AssertQuietPorts(id);
         AssertPrivateBridgeName(api, bridge);
         if (bridge == a || bridge != api.GetBridgePortName(a) || !SerialPort.GetPortNames().Except(baseline).SequenceEqual(new[] { a }))
             throw new InvalidOperationException("Expected a stable, undiscoverable bridge port behind COM21.");
@@ -122,7 +125,9 @@ async Task TestPortsAsync(Com0ComApi api)
         Check(api.DestroyDevice(id));
         AssertAbsent(a);
 
-        api.CreatePair(a, b, emulate);
+        var pair = api.CreatePair(a, b, emulate);
+        if (UsbPortStore.Load().Single(d => d.Index == pair).Endpoints.Any(p => UsbWindowsDevices.HasQuietPort(p.Serial)))
+            throw new InvalidOperationException("The default client muted a serial port.");
         using (var source = Open(a))
         using (var receiver = Open(b))
         {
@@ -143,8 +148,16 @@ async Task TestPortsAsync(Com0ComApi api)
         AssertAbsent(b);
     }
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
-    api.CreateDevice("21", false);
+    quiet.CreateDevice("21", false);
     api.GetBridgePortName("COM21"); // Leave both sides for the service restart phase.
+}
+
+void AssertQuietPorts(int index)
+{
+    var device = UsbPortStore.Load().Single(d => d.Index == index);
+    if (!device.SuppressDeviceSounds || device.Endpoints.Any(p => !UsbWindowsDevices.HasQuietPort(p.Serial)))
+        throw new InvalidOperationException("Windows did not retain NoConnectSound on every virtual endpoint.");
+    Write("Verified NoConnectSound on the virtual USB devices and serial ports.");
 }
 
 void TestManyConnectors(Com0ComApi api)

@@ -68,7 +68,7 @@ internal sealed class ManagementBrokerClient : IManagementBroker
 
             var version = package.IsUsb ? ManagementBrokerProtocol.UsbVersion : ManagementBrokerProtocol.Version;
             var request = new ManagementBrokerRequest(package.Fingerprint().ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase), command, stopAll, options.AllowLegacyDriver, ping)
-                { ProtocolVersion = version };
+                { ProtocolVersion = version, SuppressDeviceSounds = options.SuppressDeviceSounds };
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true);
             using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, true);
             await RuntimeCompatibility.WaitAsync(WriteRequestAsync(writer, request), deadline.Token).ConfigureAwait(false);

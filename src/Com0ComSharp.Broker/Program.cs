@@ -89,9 +89,9 @@ internal static class BrokerService
                 var result = line is null
                     ? new CommandResult(Com0ComOperation.RemovePair, -1, "Empty request.", FailureKind.HelperFailed)
                     : await ManagementBrokerProtocol.ProcessAsync(package, line,
-                        (command, allowLegacy, token) => usbPorts is not null ? usbPorts.ExecuteAsync(command, token)
+                        (command, request, token) => usbPorts is not null ? usbPorts.ExecuteAsync(command, request.SuppressDeviceSounds, token)
                             : new Com0ComClient(package, new ClientOptions(elevation: ElevationMode.RequireAdministrator,
-                                allowLegacyDriver: allowLegacy)).ExecuteAsync(command, token),
+                                allowLegacyDriver: request.AllowLegacy)).ExecuteAsync(command, token),
                         usbPorts is null ? FastWindowsDevices.GetPairsForStop : usbPorts.GetPairsForStop,
                         () => usbPorts is null ? StagedDriverPackage.IsInstalled(package) : staged,
                         stop, usbPorts is null ? null : UsbWindowsDevices.CheckController, usbPorts is null ? null : hashes).ConfigureAwait(false);

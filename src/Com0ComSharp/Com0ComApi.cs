@@ -13,7 +13,11 @@ public sealed class Com0ComApi
     public Com0ComClient Client { get; }
 
     /// <summary>Uses the signed driver bundled with the application or installed by Com0ComSharp.</summary>
-    public Com0ComApi() : this(new Com0ComClient(FindPackage(null, null), DiscoverCompanions(null))) { }
+    public Com0ComApi() : this(suppressDeviceSounds: false) { }
+
+    /// <summary>Uses the signed driver and optionally suppresses its port connection and disconnection sounds.</summary>
+    public Com0ComApi(bool suppressDeviceSounds)
+        : this(new Com0ComClient(FindPackage(null, null), DiscoverCompanions(new ClientOptions { SuppressDeviceSounds = suppressDeviceSounds }))) { }
 
     /// <summary>Opens a driver package and locates companions beside the application.</summary>
     public Com0ComApi(string driverDirectory, ClientOptions? options = null)
@@ -25,6 +29,8 @@ public sealed class Com0ComApi
         IManagementBroker? broker = null, Func<CancellationToken, Task<CommandResult>>? installComponents = null)
     {
         Client = client ?? throw new ArgumentNullException(nameof(client));
+        if (client.Options.SuppressDeviceSounds && !client.Package.IsUsb)
+            throw new NotSupportedException("Device sound suppression requires the signed USB backend.");
         this.getPairs = getPairs;
         this.broker = broker ?? new ManagementBrokerClient(client.Package, client.Options);
         this.installComponents = installComponents ?? InstallComponentsAsync;

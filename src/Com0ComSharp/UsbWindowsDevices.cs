@@ -17,6 +17,9 @@ internal static class UsbWindowsDevices
     private static readonly Guid UsbClass = new("36fc9e60-c465-11cf-8056-444553540000");
     private static readonly Guid PortsClass = new("4d36e978-e325-11ce-bfc1-08002be10318");
     private static readonly Guid ControllerInterface = new("b4030c06-dc5f-4fcc-87eb-e5515a0935c0");
+    private static readonly DevicePropertyKey NoConnectSound = new() { Format = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Id = 17 };
+    private const uint DevPropTypeBoolean = 0x11;
+    private const byte DevPropTrue = 0xff;
     private const string VirtualUsbPrefix = @"USB\VID_FFFF&PID_C05C";
     private const uint NoSuchDevice = 0xe000020b;
     private const uint DifRegisterDevice = 0x19, DifPropertyChange = 0x12;
@@ -224,6 +227,65 @@ internal static class UsbWindowsDevices
         return false;
     }
 
+    internal static IDisposable PrepareQuietUsbDevice(string serial)
+    {
+        var id = UsbDeviceId(serial);
+        var devices = DeviceSet.Empty();
+        try
+        {
+            // The USB serial identifies the parent before the hub reports arrival.
+            // Keep this information set alive until Windows has enumerated it.
+            var data = devices.Open(id) ?? devices.CreatePlaceholder(id);
+            if (CM_Get_DevNode_Status(out _, out _, data.DevInst, 0) == 0 && !IsOwnedPort(id, data.DevInst, id))
+                throw new IOException("Cannot verify ownership of the USB device for sound suppression.");
+            SuppressConnectionSound(devices.Handle, ref data);
+            return devices;
+        }
+        catch { devices.Dispose(); throw; }
+    }
+
+    internal static void SuppressPortSounds(string serial, string instanceId, bool preparedBeforeAttach = false)
+    {
+        var parentId = UsbDeviceId(serial);
+        using var devices = DeviceSet.Empty();
+        if (devices.Open(instanceId) is not DeviceInfo port || !IsOwnedPort(instanceId, port.DevInst, parentId)
+            || devices.Open(parentId) is not DeviceInfo parent)
+            throw new IOException("Cannot verify ownership of the USB serial port for sound suppression.");
+
+        if (preparedBeforeAttach)
+        {
+            if (!HasSuppressedSound(devices.Handle, ref parent))
+                throw new IOException("Windows lost the device's sound setting during USB enumeration.");
+        }
+        else SuppressConnectionSound(devices.Handle, ref parent);
+
+        if (!string.Equals(instanceId, parentId, StringComparison.OrdinalIgnoreCase)) SuppressConnectionSound(devices.Handle, ref port);
+    }
+
+    internal static bool HasQuietPort(string serial)
+    {
+        var port = FindPort(serial);
+        using var devices = DeviceSet.Empty();
+        return port is not null
+            && devices.Open(UsbDeviceId(serial)) is DeviceInfo parent && HasSuppressedSound(devices.Handle, ref parent)
+            && devices.Open(port.InstanceId) is DeviceInfo child && HasSuppressedSound(devices.Handle, ref child);
+    }
+
+    private static void SuppressConnectionSound(IntPtr set, ref DeviceInfo data)
+    {
+        var property = NoConnectSound;
+        var value = DevPropTrue;
+        if (!SetupDiSetDevicePropertyW(set, ref data, ref property, DevPropTypeBoolean, ref value, sizeof(byte), 0))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows could not set the virtual USB device's connection sound preference.");
+    }
+
+    private static bool HasSuppressedSound(IntPtr set, ref DeviceInfo data)
+    {
+        var property = NoConnectSound;
+        return SetupDiGetDevicePropertyW(set, ref data, ref property, out var type, out var value, sizeof(uint), out var size, 0)
+            && type == DevPropTypeBoolean && size == sizeof(byte) && (byte)value == DevPropTrue;
+    }
+
     internal static bool RenamePort(string serial, string name)
     {
         var port = FindPort(serial) ?? throw new IOException("The new USB serial device has no Windows COM port.");
@@ -390,6 +452,14 @@ internal static class UsbWindowsDevices
             return data;
         }
 
+        internal DeviceInfo CreatePlaceholder(string instanceId)
+        {
+            var data = NewInfo();
+            var guid = Guid.Empty; // Windows determines the device class during enumeration.
+            Check(SetupDiCreateDeviceInfoW(Handle, instanceId, ref guid, "Com0ComSharp Virtual USB Device", IntPtr.Zero, 0, ref data));
+            return data;
+        }
+
         internal void SetString(ref DeviceInfo data, uint property, string value)
         {
             var bytes = Encoding.Unicode.GetBytes(value + "\0");
@@ -445,6 +515,7 @@ internal static class UsbWindowsDevices
     [DllImport("setupapi.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiCallClassInstaller(uint function, IntPtr set, ref DeviceInfo data);
     [DllImport("setupapi.dll", SetLastError = true)] private static extern IntPtr SetupDiOpenDevRegKey(IntPtr set, ref DeviceInfo data, uint scope, uint profile, uint type, uint access);
     [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiGetDevicePropertyW(IntPtr set, ref DeviceInfo data, ref DevicePropertyKey key, out uint type, out uint status, uint size, out uint required, uint flags);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiSetDevicePropertyW(IntPtr set, ref DeviceInfo data, ref DevicePropertyKey key, uint type, ref byte value, uint size, uint flags);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiGetDeviceInstallParamsW(IntPtr set, ref DeviceInfo data, ref FastWindowsDevices.InstallParameters parameters);
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiSetDeviceInstallParamsW(IntPtr set, ref DeviceInfo data, ref FastWindowsDevices.InstallParameters parameters);
     [DllImport("setupapi.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetupDiBuildDriverInfoList(IntPtr set, ref DeviceInfo data, uint type);

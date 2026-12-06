@@ -237,7 +237,7 @@ public sealed class ManagementBrokerTests : IDisposable
     {
         var pairs = SetupOutputParser.ParsePairs("CNCA42 PortName=COM21\nCNCB42 PortName=COM22\nCNCA52 PortName=COM23\nCNCB52 PortName=COM24");
         var attempted = new List<int?>();
-        Task<CommandResult> Remove(Com0ComCommand command, bool _, CancellationToken token)
+        Task<CommandResult> Remove(Com0ComCommand command, ManagementBrokerRequest _, CancellationToken token)
         {
             attempted.Add(command.PairIndex);
             return Task.FromResult(new CommandResult(command.Operation, restart ? 3010 : 5, "native result", restart ? FailureKind.None : FailureKind.AccessDenied, restart));
@@ -383,7 +383,7 @@ public sealed class ManagementBrokerTests : IDisposable
             }
         }
 
-        internal Task<CommandResult> ExecuteAsync(Com0ComCommand command, bool allowLegacy, CancellationToken cancellationToken)
+        internal Task<CommandResult> ExecuteAsync(Com0ComCommand command, ManagementBrokerRequest request, CancellationToken cancellationToken)
         {
             Commands.Add(command);
             if (command.Operation is Com0ComOperation.CreateNamedConnector or Com0ComOperation.CreateNamedPair)

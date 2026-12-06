@@ -58,7 +58,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
         }
     }
 
-    internal async Task<CommandResult> ExecuteAsync(Com0ComCommand command, CancellationToken stop)
+    internal async Task<CommandResult> ExecuteAsync(Com0ComCommand command, bool suppressDeviceSounds, CancellationToken stop)
     {
         var operation = command.Operation;
         try
@@ -70,10 +70,11 @@ internal sealed class UsbPortManager : IAsyncDisposable
                 case Com0ComOperation.CreateNamedPair:
                     var ready = UsbWindowsDevices.CheckController();
                     if (!ready.Success || ready.RebootRequired) return ready with { Operation = operation };
-                    return await CreateAsync(command, stop).ConfigureAwait(false);
+                    return await CreateAsync(command, suppressDeviceSounds, stop).ConfigureAwait(false);
                 case Com0ComOperation.RemovePair:
                     var device = devices.SingleOrDefault(d => d.Index == command.PairIndex);
                     if (device is null) return new(operation, 0, "The virtual serial device is absent.", FailureKind.None);
+                    SuppressSoundsIfRequested(device, suppressDeviceSounds);
                     return await RemoveAsync(device).ConfigureAwait(false)
                         ? new(operation, 3010, "Restart Windows to complete removal.", FailureKind.None, true)
                         : new(operation, 0, "The virtual serial device was removed.", FailureKind.None);
@@ -81,7 +82,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
                     ChangeBaud(command);
                     return new(operation, 0, "The baud emulation setting was saved.", FailureKind.None);
                 case Com0ComOperation.GetBridgePortName:
-                    var name = await GetBridgePortNameAsync(ComPortNames.Normalize(command.PortA?.PortName), stop).ConfigureAwait(false);
+                    var name = await GetBridgePortNameAsync(ComPortNames.Normalize(command.PortA?.PortName), suppressDeviceSounds, stop).ConfigureAwait(false);
                     return new(operation, 0, $"Bridge port {name} is ready.", FailureKind.None) { BridgePortName = name };
                 default:
                     throw new NotSupportedException("This operation requires the legacy com0com backend.");
@@ -96,7 +97,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
         { return new(operation, -1, e.Message, e is TimeoutException ? FailureKind.TimedOut : FailureKind.ProcessFailed); }
     }
 
-    private async Task<CommandResult> CreateAsync(Com0ComCommand command, CancellationToken stop)
+    private async Task<CommandResult> CreateAsync(Com0ComCommand command, bool suppressDeviceSounds, CancellationToken stop)
     {
         var a = MakePort(command.PortA!);
         var b = command.Operation == Com0ComOperation.CreateNamedPair ? MakePort(command.PortB!) : null;
@@ -109,7 +110,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
                 throw new SerialSetupException($"{port.Name} is already in use or reserved.", FailureKind.PortNameInUse);
 
         var index = Enumerable.Range(0, PublicPortLimit).First(i => devices.All(d => d.Index != i));
-        var device = new UsbDeviceRecord(index, a, b);
+        var device = new UsbDeviceRecord(index, a, b) { SuppressDeviceSounds = suppressDeviceSounds };
         devices.Add(device);
         try
         {
@@ -136,12 +137,13 @@ internal sealed class UsbPortManager : IAsyncDisposable
         }
     }
 
-    private async Task<string> GetBridgePortNameAsync(string name, CancellationToken stop)
+    private async Task<string> GetBridgePortNameAsync(string name, bool suppressDeviceSounds, CancellationToken stop)
     {
         var device = devices.SingleOrDefault(d => d.Active && d.B is null && d.A.Name == name)
             ?? throw new ArgumentException($"Create a connector for {name} before requesting its bridge port.");
         if (!attached.TryGetValue(device.A.Serial, out var publicPort) || !publicPort.Connected)
             throw new IOException($"The connector for {name} is offline.");
+        SuppressSoundsIfRequested(device, suppressDeviceSounds);
         if (device.Bridge is { } existing)
         {
             if (device.BridgeReady && !existing.NameClaimed && attached.TryGetValue(existing.Serial, out var endpoint) && endpoint.Connected)
@@ -152,6 +154,16 @@ internal sealed class UsbPortManager : IAsyncDisposable
             await RemoveBridgeAsync(device, existing).ConfigureAwait(false);
         }
         return await CreateBridgeAsync(device, stop).ConfigureAwait(false);
+    }
+
+    private void SuppressSoundsIfRequested(UsbDeviceRecord device, bool suppressDeviceSounds)
+    {
+        if (!suppressDeviceSounds || device.SuppressDeviceSounds) return;
+        foreach (var endpoint in device.Endpoints)
+            if (UsbWindowsDevices.FindPort(endpoint.Serial) is { } port)
+                UsbWindowsDevices.SuppressPortSounds(endpoint.Serial, port.InstanceId);
+        device.SuppressDeviceSounds = true;
+        UsbPortStore.Save(devices);
     }
 
     private async Task<string> CreateBridgeAsync(UsbDeviceRecord device, CancellationToken stop)
@@ -207,10 +219,10 @@ internal sealed class UsbPortManager : IAsyncDisposable
 
     private async Task AttachAsync(UsbDeviceRecord device, CancellationToken stop)
     {
-        var a = await AttachPortAsync(device.A, stop).ConfigureAwait(false);
+        var a = await AttachPortAsync(device.A, device.SuppressDeviceSounds, stop).ConfigureAwait(false);
         if (device.B is { } record)
         {
-            var b = await AttachPortAsync(record, stop).ConfigureAwait(false);
+            var b = await AttachPortAsync(record, device.SuppressDeviceSounds, stop).ConfigureAwait(false);
             a.Peer = b;
             b.Peer = a;
         }
@@ -218,16 +230,17 @@ internal sealed class UsbPortManager : IAsyncDisposable
 
     private async Task AttachBridgeAsync(UsbDeviceRecord device, UsbPortRecord bridge, CancellationToken stop)
     {
-        var endpoint = await AttachPortAsync(bridge, stop, superSpeed: true).ConfigureAwait(false);
+        var endpoint = await AttachPortAsync(bridge, device.SuppressDeviceSounds, stop, superSpeed: true).ConfigureAwait(false);
         UsbWindowsDevices.HideBridgePort(bridge.Serial, bridge.Name);
         var publicPort = attached[device.A.Serial];
         endpoint.Peer = publicPort;
         publicPort.Peer = endpoint;
     }
 
-    private async Task<UsbIpSerialPort> AttachPortAsync(UsbPortRecord record, CancellationToken stop, bool superSpeed = false)
+    private async Task<UsbIpSerialPort> AttachPortAsync(UsbPortRecord record, bool suppressDeviceSounds, CancellationToken stop, bool superSpeed = false)
     {
         stop.ThrowIfCancellationRequested();
+        using var quietDevice = suppressDeviceSounds ? UsbWindowsDevices.PrepareQuietUsbDevice(record.Serial) : null;
         var port = new UsbIpSerialPort(record.Serial, record.EmulateBaudRate, superSpeed);
         attached.Add(record.Serial, port);
         port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
@@ -235,6 +248,7 @@ internal sealed class UsbPortManager : IAsyncDisposable
         record.InstanceId = enumerated.InstanceId;
         if (!string.Equals(enumerated.Name, record.Name, StringComparison.OrdinalIgnoreCase)) record.OriginalName = enumerated.Name;
         UsbPortStore.Save(devices);
+        if (suppressDeviceSounds) UsbWindowsDevices.SuppressPortSounds(record.Serial, enumerated.InstanceId, preparedBeforeAttach: true);
         if (UsbWindowsDevices.RenamePort(record.Serial, record.Name))
             throw new SerialSetupException($"Restart Windows to name {record.Name}.", FailureKind.RebootRequired);
         await WaitForPortAsync(record, p => port.Connected && UsbWindowsDevices.NameReady(p, record.Name), stop).ConfigureAwait(false);
