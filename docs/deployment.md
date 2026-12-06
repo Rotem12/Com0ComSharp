@@ -20,3 +20,5 @@ bridgePort.Open();
 On a standard account, Windows asks for administrator credentials during setup. Organizations can run setup once as part of managed deployment. The broker starts automatically and restores saved devices after a restart.
 
 `DestroyDevice(id)` removes a device. `Stop()` removes all devices. `UninstallDriver()` removes the service and driver with administrator approval.
+
+Use `new Com0ComApi(suppressDeviceSounds: true)` to suppress Windows connect and disconnect sounds for the virtual ports managed by that API instance.

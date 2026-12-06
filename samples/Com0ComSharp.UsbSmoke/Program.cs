@@ -126,7 +126,7 @@ async Task TestPortsAsync(Com0ComApi api)
         AssertAbsent(a);
 
         var pair = api.CreatePair(a, b, emulate);
-        if (UsbPortStore.Load().Single(d => d.Index == pair).Endpoints.Any(p => UsbWindowsDevices.HasQuietPort(p.Serial)))
+        if (UsbPortStore.Load().Single(d => d.Index == pair).Endpoints.Any(p => UsbWindowsDevices.ReadPortSoundSuppression(p.Serial) != (false, false)))
             throw new InvalidOperationException("The default client muted a serial port.");
         using (var source = Open(a))
         using (var receiver = Open(b))
@@ -155,8 +155,13 @@ async Task TestPortsAsync(Com0ComApi api)
 void AssertQuietPorts(int index)
 {
     var device = UsbPortStore.Load().Single(d => d.Index == index);
-    if (!device.SuppressDeviceSounds || device.Endpoints.Any(p => !UsbWindowsDevices.HasQuietPort(p.Serial)))
-        throw new InvalidOperationException("Windows did not retain NoConnectSound on every virtual endpoint.");
+    if (!device.SuppressDeviceSounds) throw new InvalidOperationException("The broker did not save the sound setting.");
+    foreach (var endpoint in device.Endpoints)
+    {
+        var (parent, port) = UsbWindowsDevices.ReadPortSoundSuppression(endpoint.Serial);
+        if (!parent || !port)
+            throw new InvalidOperationException($"{endpoint.Name} NoConnectSound: USB device={parent}, serial port={port}.");
+    }
     Write("Verified NoConnectSound on the virtual USB devices and serial ports.");
 }
 

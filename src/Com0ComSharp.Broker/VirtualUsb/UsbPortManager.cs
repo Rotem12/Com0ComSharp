@@ -240,18 +240,21 @@ internal sealed class UsbPortManager : IAsyncDisposable
     private async Task<UsbIpSerialPort> AttachPortAsync(UsbPortRecord record, bool suppressDeviceSounds, CancellationToken stop, bool superSpeed = false)
     {
         stop.ThrowIfCancellationRequested();
-        using var quietDevice = suppressDeviceSounds ? UsbWindowsDevices.PrepareQuietUsbDevice(record.Serial) : null;
         var port = new UsbIpSerialPort(record.Serial, record.EmulateBaudRate, superSpeed);
         attached.Add(record.Serial, port);
-        port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
-        var enumerated = await WaitForPortAsync(record, p => p?.Started == true, stop).ConfigureAwait(false);
-        record.InstanceId = enumerated.InstanceId;
-        if (!string.Equals(enumerated.Name, record.Name, StringComparison.OrdinalIgnoreCase)) record.OriginalName = enumerated.Name;
-        UsbPortStore.Save(devices);
-        if (suppressDeviceSounds) UsbWindowsDevices.SuppressPortSounds(record.Serial, enumerated.InstanceId, preparedBeforeAttach: true);
+        using (suppressDeviceSounds ? UsbWindowsDevices.PrepareQuietUsbDevice(record.Serial) : null)
+        {
+            port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
+            var enumerated = await WaitForPortAsync(record, p => p?.Started == true, stop).ConfigureAwait(false);
+            record.InstanceId = enumerated.InstanceId;
+            if (!string.Equals(enumerated.Name, record.Name, StringComparison.OrdinalIgnoreCase)) record.OriginalName = enumerated.Name;
+            UsbPortStore.Save(devices);
+            if (suppressDeviceSounds) UsbWindowsDevices.SuppressPortSounds(record.Serial, enumerated.InstanceId, preparedBeforeAttach: true);
+        }
         if (UsbWindowsDevices.RenamePort(record.Serial, record.Name))
             throw new SerialSetupException($"Restart Windows to name {record.Name}.", FailureKind.RebootRequired);
-        await WaitForPortAsync(record, p => port.Connected && UsbWindowsDevices.NameReady(p, record.Name), stop).ConfigureAwait(false);
+        var ready = await WaitForPortAsync(record, p => port.Connected && UsbWindowsDevices.NameReady(p, record.Name), stop).ConfigureAwait(false);
+        if (suppressDeviceSounds) UsbWindowsDevices.SuppressPortSounds(record.Serial, ready.InstanceId);
         if (record.OriginalName is { } original)
         {
             UsbWindowsDevices.ReleaseName(original);

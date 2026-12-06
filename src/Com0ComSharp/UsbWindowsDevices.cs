@@ -262,13 +262,12 @@ internal static class UsbWindowsDevices
         if (!string.Equals(instanceId, parentId, StringComparison.OrdinalIgnoreCase)) SuppressConnectionSound(devices.Handle, ref port);
     }
 
-    internal static bool HasQuietPort(string serial)
+    internal static (bool UsbDevice, bool SerialPort) ReadPortSoundSuppression(string serial)
     {
-        var port = FindPort(serial);
+        var port = FindPort(serial) ?? throw new IOException("The virtual serial port is not present.");
         using var devices = DeviceSet.Empty();
-        return port is not null
-            && devices.Open(UsbDeviceId(serial)) is DeviceInfo parent && HasSuppressedSound(devices.Handle, ref parent)
-            && devices.Open(port.InstanceId) is DeviceInfo child && HasSuppressedSound(devices.Handle, ref child);
+        return (devices.Open(UsbDeviceId(serial)) is DeviceInfo parent && HasSuppressedSound(devices.Handle, ref parent),
+            devices.Open(port.InstanceId) is DeviceInfo child && HasSuppressedSound(devices.Handle, ref child));
     }
 
     private static void SuppressConnectionSound(IntPtr set, ref DeviceInfo data)
