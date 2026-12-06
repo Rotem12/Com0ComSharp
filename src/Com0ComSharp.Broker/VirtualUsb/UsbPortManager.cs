@@ -242,15 +242,13 @@ internal sealed class UsbPortManager : IAsyncDisposable
         stop.ThrowIfCancellationRequested();
         var port = new UsbIpSerialPort(record.Serial, record.EmulateBaudRate, superSpeed);
         attached.Add(record.Serial, port);
-        using (suppressDeviceSounds ? UsbWindowsDevices.PrepareQuietUsbDevice(record.Serial) : null)
-        {
-            port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
-            var enumerated = await WaitForPortAsync(record, p => p?.Started == true, stop).ConfigureAwait(false);
-            record.InstanceId = enumerated.InstanceId;
-            if (!string.Equals(enumerated.Name, record.Name, StringComparison.OrdinalIgnoreCase)) record.OriginalName = enumerated.Name;
-            UsbPortStore.Save(devices);
-            if (suppressDeviceSounds) UsbWindowsDevices.SuppressPortSounds(record.Serial, enumerated.InstanceId, preparedBeforeAttach: true);
-        }
+        if (suppressDeviceSounds) port.QuietDevicePreparation = UsbWindowsDevices.PrepareQuietUsbDevice(record.Serial);
+        port.HubPort = UsbWindowsDevices.Attach(port.TcpPort, port.BusId);
+        var enumerated = await WaitForPortAsync(record, p => p?.Started == true, stop).ConfigureAwait(false);
+        record.InstanceId = enumerated.InstanceId;
+        if (!string.Equals(enumerated.Name, record.Name, StringComparison.OrdinalIgnoreCase)) record.OriginalName = enumerated.Name;
+        UsbPortStore.Save(devices);
+        if (suppressDeviceSounds) UsbWindowsDevices.SuppressPortSounds(record.Serial, enumerated.InstanceId, preparedBeforeAttach: true);
         if (UsbWindowsDevices.RenamePort(record.Serial, record.Name))
             throw new SerialSetupException($"Restart Windows to name {record.Name}.", FailureKind.RebootRequired);
         var ready = await WaitForPortAsync(record, p => port.Connected && UsbWindowsDevices.NameReady(p, record.Name), stop).ConfigureAwait(false);
@@ -315,7 +313,11 @@ internal sealed class UsbPortManager : IAsyncDisposable
             if (port.Connected && port.HubPort > 0) UsbWindowsDevices.Detach(port.HubPort);
         }
         catch (Exception e) when (e is Win32Exception or IOException) { Trace.WriteLine(e.Message); }
-        finally { await port.DisposeAsync().ConfigureAwait(false); }
+        finally
+        {
+            using var preparation = port.QuietDevicePreparation;
+            await port.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private void ChangeBaud(Com0ComCommand command)

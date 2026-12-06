@@ -234,7 +234,8 @@ internal static class UsbWindowsDevices
         try
         {
             // The USB serial identifies the parent before the hub reports arrival.
-            // Keep this information set alive until Windows has enumerated it.
+            // Keep the information set until detach. Closing a set that created
+            // a device entry can clear the registry data while the device is live.
             var data = devices.Open(id) ?? devices.CreatePlaceholder(id);
             if (CM_Get_DevNode_Status(out _, out _, data.DevInst, 0) == 0 && !IsOwnedPort(id, data.DevInst, id))
                 throw new IOException("Cannot verify ownership of the USB device for sound suppression.");

@@ -35,6 +35,7 @@ internal sealed class UsbIpSerialPort : IAsyncDisposable
     internal volatile bool EmulateBaudRate;
     internal bool Connected => connected;
     internal int HubPort { get; set; }
+    internal IDisposable? QuietDevicePreparation { get; set; }
 
     internal UsbIpSerialPort(string serial, bool emulateBaudRate, bool superSpeed)
     {
