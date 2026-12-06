@@ -22,6 +22,7 @@ internal static class UsbWindowsDevices
     private const byte DevPropTrue = 0xff;
     private const string VirtualUsbPrefix = @"USB\VID_FFFF&PID_C05C";
     private const uint NoSuchDevice = 0xe000020b;
+    private const uint NoSuchDeviceNode = 0x0d;
     private const uint DifRegisterDevice = 0x19, DifPropertyChange = 0x12;
 
     internal static string? ControllerInstanceId()
@@ -314,6 +315,19 @@ internal static class UsbWindowsDevices
             if (reboot) return true;
         }
         return false;
+    }
+
+    internal static bool RemoveDetachedPortRecord(string instanceId)
+    {
+        // This exact ID was recorded when the broker verified the port's ancestry.
+        if (!instanceId.StartsWith(VirtualUsbPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Invalid virtual USB device record.");
+        using var devices = DeviceSet.Empty();
+        if (devices.Open(instanceId) is not DeviceInfo data) return false;
+        if (data.ClassGuid != PortsClass || CM_Get_DevNode_Status(out _, out _, data.DevInst, 0) != NoSuchDeviceNode)
+            throw new IOException("The previous virtual serial port has not detached from Windows.");
+        Check(DiUninstallDevice(IntPtr.Zero, devices.Handle, ref data, 0, out var reboot));
+        return reboot;
     }
 
     private static string UsbDeviceId(string serial)

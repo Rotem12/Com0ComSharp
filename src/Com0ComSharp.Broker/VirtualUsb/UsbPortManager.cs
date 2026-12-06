@@ -240,6 +240,17 @@ internal sealed class UsbPortManager : IAsyncDisposable
     private async Task<UsbIpSerialPort> AttachPortAsync(UsbPortRecord record, bool suppressDeviceSounds, CancellationToken stop, bool superSpeed = false)
     {
         stop.ThrowIfCancellationRequested();
+        if (suppressDeviceSounds && record.InstanceId is { } previous)
+        {
+            // Windows can assign a new serial child instance when a prepared
+            // USB device is reattached. Remove the old child's COM mapping first.
+            if (UsbWindowsDevices.RemoveDetachedPortRecord(previous))
+                throw new SerialSetupException($"Restart Windows to restore {record.Name}.", FailureKind.RebootRequired);
+            if (WindowsDiagnostics.GetDosDeviceTarget(record.Name) is not null)
+                throw new SerialSetupException($"{record.Name} is already in use.", FailureKind.PortNameInUse);
+            if (record.NameClaimed && !WindowsDiagnostics.GetReservedComPortNames().Contains(record.Name, StringComparer.OrdinalIgnoreCase))
+                ClaimName(record);
+        }
         var port = new UsbIpSerialPort(record.Serial, record.EmulateBaudRate, superSpeed);
         attached.Add(record.Serial, port);
         if (suppressDeviceSounds) port.QuietDevicePreparation = UsbWindowsDevices.PrepareQuietUsbDevice(record.Serial);

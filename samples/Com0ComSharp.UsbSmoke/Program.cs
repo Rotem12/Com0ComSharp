@@ -59,7 +59,8 @@ try
             if (api.GetBridgePortName("COM21") != savedBridge) throw new InvalidOperationException("The bridge alias changed across a service restart.");
             var restoredDevice = UsbPortStore.Load().Single();
             AssertQuietPorts(restoredDevice.Index);
-            Write($"Restored device records are {string.Join(", ", restoredDevice.Endpoints.Select(p => p.InstanceId))}.");
+            if (!WindowsDiagnostics.GetReservedComPortNames().Contains("COM21", StringComparer.OrdinalIgnoreCase))
+                throw new IOException("The restored quiet port lost its COM21 reservation.");
             await TestBridgeAsync(savedBridge).ConfigureAwait(false);
             Write("Both processes reopened the connector after restarting the broker service.");
             Check(api.Stop());
@@ -157,7 +158,6 @@ async Task TestPortsAsync(Com0ComApi api)
     if (!reservations.SequenceEqual(WindowsDiagnostics.GetReservedComPortNames())) throw new IOException("COM reservations changed after cleanup.");
     quiet.CreateDevice("21", false);
     api.GetBridgePortName("COM21"); // Leave both sides for the service restart phase.
-    Write($"Saved device records are {string.Join(", ", UsbPortStore.Load().Single().Endpoints.Select(p => p.InstanceId))}.");
 }
 
 void AssertQuietPorts(int index)
